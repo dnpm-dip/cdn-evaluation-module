@@ -337,5 +337,16 @@ class WriteTests(unittest.TestCase):
             self.assertNotIn("LE-B", text)
 
 
+class RobustnessTests(unittest.TestCase):
+
+    def test_null_in_a_list_makes_the_case_unreadable_not_the_run(self):
+        rows = [row("a", datenkranz("A", priors=[None])), row("b", datenkranz("B"))]
+        result = evaluate(rows)[0]
+        self.assertEqual((get(result, *CASES), get(result, rdm.PROBLEMS_SECTION, rdm.P_UNREADABLE)), (1, 1))
+        series = ts.run(rows, [], None, None, REFERENCE)
+        self.assertEqual(next(r["value"] for r in series["rows"] if r["item"] == ts.UNREADABLE and r["le"] == rdm.TOTAL
+                              and r["period"] == ts.WHOLE), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

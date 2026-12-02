@@ -1294,7 +1294,7 @@ def evaluate(rows, failures, heads, start, end, reference_date, min_medical_days
     for case in cases:
         try:
             evaluated.append(evaluate_case(case, reference_date, min_medical_days, follow_up_months))
-        except (KeyError, TypeError, ValueError) as error:
+        except (AttributeError, KeyError, TypeError, ValueError) as error:     # also null in a list (priorRds: [null])
             problem(case.le, P_UNREADABLE, case.key, case.latest.get("metaData", {}).get("tanC"), repr(error))
 
     unmapped_heads = set()

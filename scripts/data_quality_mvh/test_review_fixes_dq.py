@@ -98,5 +98,22 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(cell(evaluate(rows), 33, "hemi"), (1, 1, 100.0))
 
 
+class RobustnessTests(unittest.TestCase):
+
+    def test_the_streaming_reader_wants_one_comma_between_rows(self):
+        good = json.dumps(row(submission("t1")))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "export.json")
+            for rows, ok in ((f"[{good}, {good}]", True), (f"[{good},,{good}]", False), (f"[{good}, {good},]", False),
+                             (f"[{good} {good}]", False), (f"[,{good}]", False)):
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write('{"tables": [{"name": "datenkranz", "rows": ' + rows + '}]}')
+                if ok:
+                    self.assertEqual(len(list(dq.Export(path).rows())), 2)
+                else:
+                    with self.assertRaises(ValueError, msg=rows[:20]):
+                        list(dq.Export(path).rows())
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -474,17 +474,26 @@ class Export:
             self.notes = header.get("notes", [])
             buf = buf[m.end():]
 
-            pos = 0
+            pos, after_row, after_comma = 0, False, False
             while True:
                 while True:
-                    while pos < len(buf) and buf[pos] in " \t\r\n,":
+                    while pos < len(buf) and buf[pos] in " \t\r\n":
                         pos += 1
                     if pos < len(buf) or not more():
                         break
                 if pos >= len(buf):
                     raise ValueError(f"{self.path}: unexpected end of file in the rows")
                 if buf[pos] == "]":
+                    if after_comma:
+                        raise ValueError(f"{self.path}: a comma before the end of the rows")
                     break
+                if after_row:       # exactly one comma between two rows
+                    if buf[pos] != ",":
+                        raise ValueError(f"{self.path}: ',' or ']' expected after a row")
+                    pos, after_row, after_comma = pos + 1, False, True
+                    continue
+                if buf[pos] == ",":
+                    raise ValueError(f"{self.path}: a comma where a row belongs")
                 try:
                     row, end = decoder.raw_decode(buf, pos)
                 except json.JSONDecodeError:
@@ -492,7 +501,7 @@ class Export:
                         continue
                     raise
                 yield row
-                buf, pos = buf[end:], 0
+                buf, pos, after_row, after_comma = buf[end:], 0, True, False
 
             # the rest (failures, notes, collection) is small: the remainder of the JSON, with
             # the table of the rows reopened

@@ -54,6 +54,7 @@ import argparse
 import codecs
 import csv
 import json
+import math
 import os
 import re
 import statistics
@@ -1101,7 +1102,9 @@ def evaluate_case(case, reference_date, min_medical_days):
             problems.append((P_JUSTIFICATION, f"reasonResearchConsentMissing (DIP): {dip_reason}"))
 
     complex_biomarkers = [b for b in items(dig(molecular, "complexBiomarkers")) if isinstance(b, dict)]
-    tmbs = [b["tmb"] for b in complex_biomarkers if isinstance(b.get("tmb"), (int, float)) and not isinstance(b.get("tmb"), bool)]
+    # a TMB that isn't a finite number (1e999 is read as infinity) is no TMB: unreadable like a text
+    tmbs = [b["tmb"] for b in complex_biomarkers
+            if isinstance(b.get("tmb"), (int, float)) and not isinstance(b.get("tmb"), bool) and math.isfinite(b["tmb"])]
     hrd = [b.get("hrdHigh") for b in complex_biomarkers if isinstance(b.get("hrdHigh"), bool)]
     small = [v for v in items(dig(molecular, "smallVariants")) if isinstance(v, dict)]
     cnvs = [v for v in items(dig(molecular, "copyNumberVariants")) if isinstance(v, dict)]

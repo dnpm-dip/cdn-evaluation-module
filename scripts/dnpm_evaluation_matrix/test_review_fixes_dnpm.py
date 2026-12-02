@@ -193,5 +193,21 @@ class WriteTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, 2)
 
 
+class RobustnessTests(unittest.TestCase):
+
+    def test_a_tmb_that_is_no_finite_number_is_no_tmb(self):
+        for tmb in (float("inf"), float("nan")):
+            molecular = {"complexBiomarkers": [{"identifier": "b1", "tmb": tmb}]}
+            result, _ = evaluate([row("a", datenkranz("A", molecular=molecular)), row("b", datenkranz("B"))])
+            self.assertEqual(get(result, "Molekulare Befunde", "TMB angegeben"), 0)
+        with tempfile.TemporaryDirectory() as tmp:       # as read from a file: 1e999
+            path = os.path.join(tmp, "in.json")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(json.dumps([{"case": "a", "site": "LE-A", "submittedAt": "2025-03-01T10:00:00",
+                                     "content": datenkranz("A", molecular={"complexBiomarkers": [{"tmb": 1.5}]})}]).replace("1.5", "1e999"))
+            quiet(dm.main, [path, "--output", os.path.join(tmp, "out")])
+            self.assertTrue(os.path.exists(os.path.join(tmp, "out.json")))
+
+
 if __name__ == "__main__":
     unittest.main()

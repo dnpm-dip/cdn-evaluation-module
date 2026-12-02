@@ -571,7 +571,7 @@ def run(rows, failures, start, end, reference_date, min_cell=0, resolution=MONTH
         try:
             # the plausibility checks are those of the matrix, none are added here (min_medical_days)
             e = rdm.evaluate_case(case, reference_date, 0)
-        except (KeyError, TypeError, ValueError):
+        except (AttributeError, KeyError, TypeError, ValueError):     # as the matrix
             unreadable[(case.le, period_of(initial_date, resolution))] += 1
             if readable_date((case.latest.get("metaData") or {}).get("molecularBoardDecisionDate")) is None:
                 no_gfk1[(case.le, period_of(initial_date, resolution))] += 1

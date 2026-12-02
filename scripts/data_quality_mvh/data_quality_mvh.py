@@ -33,12 +33,12 @@ What is counted
 - Research consents (rows 11 to 14) are evaluated in the state of the initial submission.
 - A fill rate counts the field the line names: a variant has "genes[].code" if one of its genes has a
   code, not if it has a list of genes.
-- Values of the export: an enum field lists the values of the schema, then values the schema doesn't
-  know, but these only if they occur in at least three cases of the period and at two LEs or more, have
-  at most 24 characters and fewer than 4 digits, and are no objects or lists; the others are counted
-  together as "(andere Werte, jeweils weniger als 3-mal)". Such a value could be anything, also an
-  identifier put into the wrong field, and the lines go to every LE. The changed fields of row 7 show a
-  key of the export that isn't a name of the schema's kind (camelCase, fewer than 4 digits) as "*".
+- Values of the export: an enum field lists the values of the schema only. Every value the schema
+  doesn't know is counted in the line "(Wert nicht im Schema)", whatever its frequency, and a second line
+  gives the number of distinct such values, never their texts: such a value could be anything, also an
+  identifier put into the wrong field, and the lines go to every LE (decision of the data holders,
+  02.12.2026). Likewise a changed field of row 7 whose path has a key the schema doesn't have (SCHEMA_KEYS)
+  is counted as "(Feld nicht im Schema)".
 - Malformed submissions (a text where an object belongs, null in a list) are counted as far as they
   can be read and never stop the evaluation.
 - LE is metaData.submission.submitterId (of the last state for a case).
@@ -84,8 +84,29 @@ RARE, ONCO = ("rare",), ("oncological", "hereditary")     # metaData.submission.
 
 TOTAL, WHOLE = "Gesamt", "gesamt"
 BASE = ("Basis",)           # internal: the units a field was counted for; no text, so no value of the export equals it
-MIN_SHOWN = 3               # a value the schema doesn't know is listed from this many cases on, see OTHER
-SCHEMA_KEY = re.compile(r"[a-z][A-Za-z0-9]*")      # a key of the schema's kind (camelCase); others are shown as "*"
+# the keys of the Datenkranz (BfArM schema MVGenomseq_KDK) the outputs may name; any other key is "(Feld nicht im Schema)"
+SCHEMA_KEYS = frozenset("""
+acmgClass acmgCriteria additionalClassification additionalDiagnoses addressAGS alt birthDate carePlanOd
+carePlanRd case cdnaChange change chromosome clinicalDataNodeId clinicalManagementDescriptions
+clinicalManagementRecommended cnvType code coding complexBiomarkers complexVariants copyNumberVariants
+counsellingRecommended coverageType date deathDate decisionToInclude description diagnoses diagnosisEstablished
+diagnosisGmfcs diagnosisOd diagnosisRd diagnosticAssessment diagnosticDate diagnosticExtent diagnosticResult
+diseaseProgression diseaseType display dnaChange domain ecogPerformanceStatusScore end endPosition evidenceLevel
+evidenceLevelDetails expressionVariants followUp followUpDate followUpOds followUpRds gdnaChange gender gene
+genes genomicDataCenterId genomicSource genomicStudyType genomicTestType germlineDiagnoses
+germlineDiagnosisConfirmed grading histology hospitalizationDuration hospitalizationPeriods hrdHigh id
+identifier intention interventionRecommended key lastContactDate libraryType localization loh lstHigh
+mainDiagnosis metaData metachroneDiagnoses modeOfInheritance molecular molecularBoardDecisionDate mvConsent name
+noMatchingCodeExists noScopeJustification otherRecommendations period phenotypes plan ploidy presentationDate
+preventiveMeasureResult preventiveMeasures priorDiagnostics priorProcedures priorRds priority proteinChange
+provision reEvaluationRecommended recommendedStudies recommendedSystemicTherapies recommendedTherapies ref
+reference register researchConsents resourceType sbsSignatures schemaVersion scope segregationAnalysis
+simpleVariants smallVariants start startPosition status strategy structuralVariants studyRecommended submission
+submitterId substances symptomOnsetDate system taiHigh tanC terminationReasonOBDS text therapeuticStrategy
+therapies therapyEndDate therapyRecommended therapyResponse therapyResponseDate therapyStartDate tmb
+tnmClassifications topography transcriptId treatmentType type value variantTypes variants version vitalStatus
+zseContactDate zygosity
+""".split())
 EARLIEST = "earliest"       # Evaluation.episode: the case is dated by its earliest initial submission
 MISSING     = "(fehlt)"
 EMPTY_LIST  = "(leere Liste)"
@@ -93,7 +114,9 @@ PRESENT     = "Eingabe"
 NOT_PRESENT = "keine Eingabe"
 PRESENT_ANY = "Eingabe in mindestens einem Eintrag"
 NOT_SIMPLE  = "(kein einfacher Wert)"
-OTHER       = "(andere Werte, jeweils weniger als 3-mal)"
+OTHER       = "(Wert nicht im Schema)"            # every value the schema doesn't have, pooled
+UNKNOWN_DISTINCT = "(Anzahl verschiedener Werte nicht im Schema)"     # how many distinct ones: a number, no text
+UNKNOWN_FIELD = "(Feld nicht im Schema)"            # a changed field (row 7) with a key the schema doesn't have
 NOT_READABLE = "(nicht auswertbar)"
 NO_CHANGE   = "(keine Änderung)"
 NO_PREVIOUS = "(keine vorherige Submission im Export)"
@@ -589,9 +612,8 @@ def distribution(values):
 
 
 def label(value):
-    """A value as line of the output. A value the schema doesn't know is shown as it is, but only a simple one, its
-    first 60 characters, and only if it occurs in MIN_SHOWN cases (section): the lines go to every LE, and a misplaced
-    object, free text or identifier of a case isn't theirs to see"""
+    """A value as it is counted: a simple value as text (its first 60 characters), objects and lists as NOT_SIMPLE. A
+    value the schema doesn't know is never shown: pooled counts it as OTHER"""
     if value is None:
         return MISSING
     if isinstance(value, bool):
@@ -658,18 +680,19 @@ def flatten(node, path="", out=None):
     return out
 
 
-def identifier_like(text):
-    """A text that may be an identifier: longer than 24 characters or with 4 digits or more"""
-    return len(text) > 24 or sum(c.isdigit() for c in text) >= 4
-
-
 def schema_path(path):
-    """A path of the export with each key that isn't of the schema's kind (SCHEMA_KEY, fewer than 4 digits) as "*": a
-    key can be anything, also an identifier"""
-    def key(segment):
-        name = segment.replace("[]", "")
-        return segment if SCHEMA_KEY.fullmatch(name) and sum(c.isdigit() for c in name) < 4 else "*" + segment[len(name):]
-    return ".".join(map(key, path.split(".")))
+    """A path of the export as it is if every key of it is one of the schema (SCHEMA_KEYS), else UNKNOWN_FIELD: a key
+    can be anything, also an identifier"""
+    return path if all(segment.replace("[]", "") in SCHEMA_KEYS for segment in path.split(".")) else UNKNOWN_FIELD
+
+
+def pooled(f, value, counts, i):
+    """A value as counted: one of the schema (f.known) or a special line as it is, any other as OTHER; the other
+    values are tallied apart as (i, "u", value), only to count how many distinct ones there are (UNKNOWN_DISTINCT)"""
+    if value in f.known or value in SPECIAL or value == BASE:
+        return value
+    counts[(i, "u", value)] += 1
+    return OTHER
 
 
 def changed_paths(previous, current):
@@ -801,7 +824,7 @@ def observe(f, state, counts, i):
     if f.get:
         for value in f.get(state):
             counts[(i, False, BASE)] += 1
-            counts[(i, False, value)] += 1
+            counts[(i, False, pooled(f, value, counts, i) if f.kind == ENUM else value)] += 1
         return
     units = any_filled = 0
     for container, leaf, many in f.split:
@@ -813,10 +836,11 @@ def observe(f, state, counts, i):
                 any_filled += present
                 counts[(i, False, PRESENT)] += present
             elif many and isinstance(value, list):
-                for v in {label(v) for v in value} or [EMPTY_LIST]:
+                # pooled before the values of the unit are taken once: two unknown values of one unit are one OTHER
+                for v in {pooled(f, label(v), counts, i) for v in value} or [EMPTY_LIST]:
                     counts[(i, False, v)] += 1
             else:
-                counts[(i, False, label(value))] += 1
+                counts[(i, False, pooled(f, label(value), counts, i))] += 1
     counts[(i, False, BASE)] += units
     if f.kind == FILL and f.in_list and units:
         counts[(i, True, BASE)] += 1
@@ -859,8 +883,9 @@ class Evaluation:
         if meta.get("submitterId"):
             self.submitters.setdefault(le, set()).add(str(meta["submitterId"]))
         i = self.index[TYPES]
-        self.count(self.periods(submitted or parse_date(meta.get("date"))), le,
-                   {(i, False, BASE): 1, (i, False, label(meta.get("type"))): 1})
+        counts = Counter({(i, False, BASE): 1})
+        counts[(i, False, pooled(self.fields[i], label(meta.get("type")), counts, i))] += 1
+        self.count(self.periods(submitted or parse_date(meta.get("date"))), le, counts)
 
     def les(self, period=WHOLE):
         """The LEs with a submission or an episode in the period"""
@@ -882,19 +907,10 @@ class Evaluation:
         for n, content in enumerate(contents):
             periods = self.periods(dates[n]) if types[n] in ("correction", "addition") else ()
             if periods:
-                changes = changed_paths(flatten(contents[n - 1]), flatten(content)) or [NO_CHANGE] if n else [NO_PREVIOUS]
+                # the effective states before and after it (last_state): a field the submission omits isn't changed
+                changes = (changed_paths(flatten(last_state(contents[:n])), flatten(last_state(contents[:n + 1]))) or [NO_CHANGE]
+                           if n else [NO_PREVIOUS])
                 self.count(periods, le, {(i, False, value): 1 for value in [BASE] + changes})
-
-        # in how many episodes a submission type the schema doesn't know occurs (row 6), per period of its submissions,
-        # whatever the period of the case: section lists it from MIN_SHOWN episodes on (three submissions of one case
-        # are one case)
-        i, seen = self.index[TYPES], set()
-        for n, kind in enumerate(types):
-            value = label(kind)
-            for period in self.periods(dates[n]) if value not in self.fields[i].known and value not in SPECIAL else ():
-                if (period, value) not in seen:
-                    seen.add((period, value))
-                    self.count((period,), le, {(i, None, value): 1})
 
         # the case: dated by its earliest initial submission, of equal dates the first sent (as
         # dnpm_evaluation_matrix.initial_submission); without one the episode is no case
@@ -918,11 +934,6 @@ class Evaluation:
                     except Exception:   # a value of a type no field has: the case counts as not readable there, the run goes on
                         found = Counter() if f.kind == DIST else Counter({(i, False, BASE): 1, (i, False, NOT_READABLE): f.kind == ENUM})
                     counts.update(found)
-            # in how many cases a value the schema doesn't know occurs: section lists it from MIN_SHOWN cases on
-            for i, per_case, value in list(counts):
-                f = self.fields[i]
-                if f.kind == ENUM and per_case is False and value != BASE and value not in f.known and value not in SPECIAL:
-                    counts[(i, None, value)] = 1
         self.count(periods, le, counts)
 
     def found_periods(self):
@@ -995,29 +1006,27 @@ class Evaluation:
                     add(i, f, level, base, name, {e: {"value": stats[e][k], "base": len(numbers[e]), "percent": None}
                                                  for e in entities}, "Statistik", stat=STATS[name])
             else:
-                # a value the schema doesn't know could be anything, also an identifier put into the wrong field: it is
-                # listed only if it occurs in MIN_SHOWN cases of the period over all LEs, at two LEs or more, and doesn't
-                # look like an identifier (identifier_like)
-                cases = table.get((i, None), {}) if f.kind in (ENUM, TYPES) else None
-                rare = [v for v in counts if v != BASE and v not in f.known and v not in SPECIAL
-                        and (sum(cases.get(v, Counter()).values()) < MIN_SHOWN or identifier_like(v)
-                             or sum(1 for n in counts[v].values() if n) < 2)] if cases is not None else []
-                if rare:
-                    counts[OTHER] = sum((counts.pop(v) for v in rare), Counter())
+                # the values the schema doesn't have are pooled when counted (pooled): never a text of the export here
                 for value in ordered(f, counts):
-                    # the pooled rare values are values the schema doesn't have; the other special lines are no values
+                    # the pooled values are values the schema doesn't have; the other special lines are no values
                     schema = False if value == OTHER else None if value in SPECIALS or not f.known else value in f.known
                     shares(i, f, level, base, value, counts.get(value, Counter()), bases, in_schema=schema,
                            special=SPECIALS.get(value))
+                unknown = table.get((i, "u"), {})
+                if unknown:     # how many distinct values the schema doesn't have, per column: a number only
+                    add(i, f, level, base, UNKNOWN_DISTINCT,
+                        {e: {"value": sum(1 for at in unknown.values() if of(at, e)), "base": None, "percent": None} for e in entities},
+                        "Anzahl", special=SPECIALS[UNKNOWN_DISTINCT])
         return {"format": FORMAT, "sheet": SHEET, "entities": entities, "labels": labels, "rows": rows, "notes": list(NOTES)}
 
 
-SPECIAL = (OTHER, EMPTY_LIST, NOT_SIMPLE, NOT_READABLE, MISSING, NO_CHANGE, NO_PREVIOUS, NO_CHANGES)
+SPECIAL = (OTHER, EMPTY_LIST, NOT_SIMPLE, NOT_READABLE, MISSING, NO_CHANGE, NO_PREVIOUS, NO_CHANGES, UNKNOWN_DISTINCT, UNKNOWN_FIELD)
 # what a line is, for programs reading a section ("special" and "stat" of a line); FORMAT 2 has them, and
 # "query_id", "per_case" and "fields" as a list
 FORMAT = 2
 SPECIALS = {OTHER: "other", EMPTY_LIST: "empty_list", NOT_SIMPLE: "not_simple", NOT_READABLE: "not_readable", MISSING: "missing",
-            NO_CHANGE: "no_change", NO_PREVIOUS: "no_previous", NO_CHANGES: "no_changes"}
+            NO_CHANGE: "no_change", NO_PREVIOUS: "no_previous", NO_CHANGES: "no_changes", UNKNOWN_DISTINCT: "unknown_distinct",
+            UNKNOWN_FIELD: "unknown_field"}
 STATS = dict(zip((AT_LEAST_ONE, SUM) + STATISTICS, ("at_least_one", "sum", "mean", "median", "q1", "q3", "min", "max")))
 NOT_SUPPRESSED = ("Keine Unterdrückung kleiner Zahlen: der Abschnitt hat keine Zeile je Diagnosecode. Nur für die Datenknoten "
                   "und den jeweiligen LE bestimmt.")
@@ -1033,10 +1042,9 @@ NOTES = (
     "Basis des Anteils. Felder in Listen haben eine zweite Zeile je Fall (Fälle mit mindestens einem Eintrag mit dem Feld). "
     "Anzahlen je Einheit als Verteilung: Einheiten mit mindestens 1, Summe, Mittelwert, Median, Quartile, Minimum, Maximum; "
     "die Basis ist dort die Zahl der Einheiten.",
-    "Werte, die das Schema nicht kennt, stehen nach den Schemawerten, aber nur, wenn sie im Zeitraum in mindestens 3 "
-    "Fällen und bei mindestens 2 LE vorkommen, höchstens 24 Zeichen und weniger als 4 Ziffern haben; die übrigen sind "
-    f"unter '{OTHER}' zusammengefasst, weil ein solcher Wert auch eine falsch eingetragene Kennung sein kann. '(fehlt)': "
-    "Einheit ohne das Feld. Zeile 7: ein Schlüssel des Exports, der kein Feldname nach Art des Schemas ist, steht als '*'.",
+    f"Genannt werden nur die Werte des Schemas; jeder andere Wert zählt unter '{OTHER}', die Zahl der verschiedenen solchen "
+    f"Werte steht in '{UNKNOWN_DISTINCT}', nie ihr Text: ein solcher Wert kann auch eine falsch eingetragene Kennung sein. "
+    f"'(fehlt)': Einheit ohne das Feld. Zeile 7: ein geändertes Feld mit einem Schlüssel außerhalb des Schemas zählt unter '{UNKNOWN_FIELD}'.",
     NOT_SUPPRESSED,
 )
 

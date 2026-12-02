@@ -51,10 +51,12 @@ def onko_matrix():
             "notes": ["synthetisch"]}
 
 
+ORPHANET = "https://www.orpha.net"
 CASES = "RD-Fälle mit Erstmeldung im Zeitraum"
 HOSTILE = ('</script><img src=x onerror=alert(1)>', '"><b>', "<!--<script>", "-->", "]]>", "<!--")
 
 
+ORPHANET = "https://www.orpha.net"
 CASES = "RD-Fälle mit Erstmeldung im Zeitraum"
 HOSTILE = ('</script><img src=x onerror=alert(1)>', '"><b>', "<!--<script>", "-->", "]]>", "<!--")
 
@@ -107,8 +109,8 @@ def quality(entities=("Gesamt", "LE-A", "LE-B"), more=0, labels=None, changes=Tr
     for item, cells, marks in (
             ("trioGenome", (c(20 + more, a + b), c(18 + more, a), c(2, b)), {"in_schema": True}),
             ("singleGenome", (c(0, a + b), c(0, a), c(0, b)), {"in_schema": True}),
-            ("Trio (alt)", (c(10, a + b), c(10, a), c(0, b)), {"in_schema": False}),
-            ("(andere Werte, jeweils weniger als 3-mal)", (c(3, a + b), c(2, a), c(1, b)), {"in_schema": False, "special": "other"}),
+            ("duoGenome", (c(10, a + b), c(10, a), c(0, b)), {"in_schema": True}),
+            ("(Wert nicht im Schema)", (c(3, a + b), c(2, a), c(1, b)), {"in_schema": False, "special": "other"}),
             ("(leere Liste)", (c(2, a + b), c(2, a), c(0, b)), {"special": "empty_list"}),
             ("(kein einfacher Wert)", (c(4, a + b), c(4, a), c(0, b)), {"special": "not_simple"}),
             ("(nicht auswertbar)", (c(3, a + b), c(3, a), c(0, b)), {"special": "not_readable"}),
@@ -167,7 +169,7 @@ def submissions(n_a=40, n_b=3, disease="rare"):
                                     "tanC": f"TAN-{le}-{i:04d}", "localCaseId": f"LOCAL-{le}-{i}", "gender": "female" if i % 2 else "male",
                                     "birthDate": f"20{10 + i % 5}-0{1 + i % 9}"},
                        "case": {"diagnosisRd": {"libraryType": "wgs" if i % 4 else "panel", "freeTextRemark": f"Bemerkung {le} {i}",
-                                                "diagnoses": [{"code": "ORPHA:558"}, {"code": f"ORPHA:{900 + i % 3}"}]}}}
+                                                "diagnoses": [{"code": "ORPHA:558", "system": ORPHANET}, {"code": f"ORPHA:{900 + i % 3}", "system": ORPHANET}]}}}
             out.append({"case": f"CASE-{disease}-{le}-{i}", "site": le, "submittedAt": f"2026-0{month}-10T10:00:00", "content": content})
     out.append({"case": f"CASE-{disease}-LE-A-0", "site": "LE-A", "submittedAt": "2026-03-20T10:00:00",
                 "content": {"metaData": {"submission": {"date": "2026-03-20", "type": "test", "diseaseType": disease}, "tanC": "TAN-TEST"}}})
@@ -340,7 +342,7 @@ class DatenkranzModeTests(Base):
             self.assertNotIn(secret, text)
             self.assertNotIn(secret, html)
         notes = db.execute("SELECT hinweis FROM zeitraum").fetchone()[0]
-        for path in ("metaData.tanC", "metaData.localCaseId", "metaData.submission.submitterId", "case.diagnosisRd.freeTextRemark"):
+        for path in ("metaData.tanC", "metaData.submission.submitterId"):          # a key outside the schema isn't named at all
             self.assertIn(path, notes)
         kats = {r[0] for r in db.execute("SELECT kategorie FROM kennzahl")}
         self.assertIn("metaData.gender: female", kats)
@@ -365,7 +367,7 @@ class DatenkranzModeTests(Base):
     def test_rare_codes_not_named(self):
         # a row named by a code of 1 to 4 cases would show that the code occurs: such codes share one row
         subs = submissions()
-        subs[0]["content"]["case"]["diagnosisRd"]["diagnoses"].append({"code": "ORPHA:12345"})
+        subs[0]["content"]["case"]["diagnosisRd"]["diagnoses"].append({"code": "ORPHA:12345", "system": ORPHANET})
         html, db = self.build("--mode", "datenkranz", "--min-cell", "5", self.write("export.json", subs))
         kats = {r[0] for r in db.execute("SELECT kategorie FROM kennzahl")}
         self.assertNotIn("case.diagnosisRd.diagnoses[].code: ORPHA:12345", kats)
@@ -387,7 +389,8 @@ class DatenkranzModeTests(Base):
         self.assertEqual(db.execute("SELECT COUNT(*) FROM wert_stand_alle_le WHERE unterdrueckt = 1").fetchone()[0], 0)
 
     def test_walk_and_names(self):
-        self.assertEqual(list(bd.walk({"a": [{"b": 1}, {"b": None}], "c": ""})), [("a[].b", 1)])
+        self.assertEqual(list(bd.walk({"case": [{"code": 1}, {"code": None}], "text": ""})), [("case[].code", 1)])
+        self.assertEqual(list(bd.walk({"case": {"P-0042": 1}})), [("(Feld nicht im Schema)", 1)])      # a key outside the schema
         for name in ("metaData.tanC", "x.localCaseId", "plan.recommendedStudies[].id", "patient", "y.identifier", "metaData.addressAGS"):
             self.assertTrue(bd.skipped_name(name), name)
         for name in ("plan.evidenceLevel", "metaData.decisionToInclude", "case.diagnosisRd.libraryType"):
@@ -419,7 +422,7 @@ class Review20261126Tests(Base):
         text = " ".join(str(x) for (t,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'") for row in db.execute(f"SELECT * FROM {t}") for x in row)
         self.assertNotIn("fictitious", text)
         self.assertNotIn("fictitious", html)
-        self.assertIn("case.diagnosisRd.extraInfo", {r[0] for r in db.execute("SELECT kategorie FROM kennzahl")})    # its fill rate
+        self.assertIn("(Feld nicht im Schema)", {r[0] for r in db.execute("SELECT kategorie FROM kennzahl")})    # its fill rate, no key outside the schema
         self.assertTrue(bd.skipped_name("case.diagnosisRd.freeTextRemark"))
 
     def test_onko_refuses_a_suppressed_embedded_time_series(self):
@@ -505,8 +508,8 @@ class DataQualityTests(Base):
         ("distribution", "1. Quartil", None, "q1", 0, None, 0), ("distribution", "3. Quartil", None, "q3", 0, None, 0),
         ("distribution", "Minimum", None, "min", 0, None, 0), ("distribution", "Maximum", None, "max", 0, None, 0),
         ("enum", "früh", None, None, 0, None, 0),                                 # a field without a list of values
-        ("enum", "trioGenome", None, None, 0, 1, 0), ("enum", "singleGenome", None, None, 0, 1, 0), ("enum", "Trio (alt)", None, None, 0, 0, 0),
-        ("enum", "(andere Werte, jeweils weniger als 3-mal)", "other", None, 0, 0, 0), ("enum", "(leere Liste)", "empty_list", None, 0, None, 0),
+        ("enum", "trioGenome", None, None, 0, 1, 0), ("enum", "singleGenome", None, None, 0, 1, 0), ("enum", "duoGenome", None, None, 0, 1, 0),
+        ("enum", "(Wert nicht im Schema)", "other", None, 0, 0, 0), ("enum", "(leere Liste)", "empty_list", None, 0, None, 0),
         ("enum", "(kein einfacher Wert)", "not_simple", None, 0, None, 0), ("enum", "(nicht auswertbar)", "not_readable", None, 0, None, 0),
         ("enum", "(fehlt)", "missing", None, 0, None, 0),
         ("enum", "true", None, None, 0, 1, 0), ("enum", "true", None, None, 0, 1, 1), ("enum", "false", None, None, 0, 1, 1),
@@ -522,14 +525,15 @@ class DataQualityTests(Base):
         self.assertIn(("changes", "(keine Korrekturen/Ergänzungen im Zeitraum)", "no_changes", None, 0, None, 0), self.marks(db))
         # the keys say what a line is, not its text: other texts keep their marks, and a value that reads like a special line is a value
         section = quality()
-        for item, new in (("(fehlt)", "ohne Angabe"), ("(andere Werte, jeweils weniger als 3-mal)", "Sonstige"), ("Median", "Zentralwert"),
+        for item, new in (("(fehlt)", "ohne Angabe"), ("(Wert nicht im Schema)", "Sonstige"), ("Median", "Zentralwert"),
                           ("mindestens 1", "eine oder mehr"), ("Eingabe in mindestens einem Eintrag", "je Fall"), ("nicht verfügbar", "n. v."),
-                          ("Trio (alt)", "(fehlt)"), ("früh", "Median")):
+                          ("früh", "Median")):
             for r in section["rows"]:
                 r["item"] = new if r["item"] == item else r["item"]
         _, db = self.build("--mode", "rd", self.write("texts.json", matrix() | {"data_quality": section}))
-        renamed = {"(fehlt)": "ohne Angabe", "(andere Werte, jeweils weniger als 3-mal)": "Sonstige", "Median": "Zentralwert", "mindestens 1": "eine oder mehr",
-                   "Eingabe in mindestens einem Eintrag": "je Fall", "nicht verfügbar": "n. v.", "Trio (alt)": "(fehlt)", "früh": "Median"}
+        # the pooled line keeps its fixed label
+        renamed = {"(fehlt)": "ohne Angabe", "(Wert nicht im Schema)": "(Wert nicht im Schema)", "Median": "Zentralwert", "mindestens 1": "eine oder mehr",
+                   "Eingabe in mindestens einem Eintrag": "je Fall", "nicht verfügbar": "n. v.", "früh": "Median"}
         self.assertEqual(self.marks(db), [(k, renamed.get(i, i), *rest) for k, i, *rest in self.LINES])
 
     def test_format_1_is_brought_into_the_same_shape(self):
@@ -556,7 +560,7 @@ class DataQualityTests(Base):
                          [{k: r[k] for k in ("key", "query_id", "fields", "stat", "special", "per_case", "in_schema")} for r in quality()["rows"]])
         # in format 1 a text that is special in one kind of line is none in another (a statistic's name as an enum value, a special text in a fill rate)
         old = format_1(quality())
-        for item, new in (("trioGenome", "Median"), ("Eingabe", "(fehlt)")):
+        for item, new in (("früh", "Median"), ("Eingabe", "(fehlt)")):
             next(r for r in old["rows"] if r["item"] == item)["item"] = new
         rows = bd.normalise_quality(old)
         self.assertEqual([(r["stat"], r["special"]) for r in rows if r["item"] == "Median" and r["kind"] == "enum"], [(None, None)])
@@ -652,8 +656,8 @@ class DataQualityTests(Base):
         script, quote, comment = HOSTILE[:3]
         for make in (lambda s: s, format_1):
             section = quality(labels={"Gesamt": "Gesamt", "LE-A": script, "LE-B": quote})
-            trio, alt, fill = line(section, self.EXTENT, "trioGenome"), line(section, self.EXTENT, "Trio (alt)"), [r for r in section["rows"] if r["kind"] == "fill"]
-            trio["item"], alt["item"] = script, quote                             # enum values come from the exported data (the second: not in the schema)
+            trio, alt, fill = line(section, self.EXTENT, "trioGenome"), line(section, self.EXTENT, "duoGenome"), [r for r in section["rows"] if r["kind"] == "fill"]
+            trio["item"], alt["item"] = script, quote                             # values of the export, not in the schema: pooled (02.12.2026)
             trio["key"], alt["key"] = f"{self.EXTENT}|Fall|{script}", f"{self.EXTENT}|Fall|{quote}"
             for r in fill:
                 r["name"], r["fields"] = script, [quote + comment, "molecular.x"]
@@ -668,13 +672,13 @@ class DataQualityTests(Base):
             self.assertEqual(len(re.findall(r"<script\b", html)), 4)             # the database, sql.js, the builder's values, the page
             self.assertEqual(db.execute("SELECT z.auspraegung, z.im_schema FROM dq_zeile z JOIN dq_abfrage a USING (abfrage) "
                                         "WHERE a.kennung = ? AND z.sonderfall IS NULL ORDER BY z.nr", [self.EXTENT]).fetchall(),
-                             [(script, 1), ("singleGenome", 1), (quote, 0)])
+                             [("singleGenome", 1)])
             self.assertEqual(db.execute("SELECT bezeichnung FROM dq_le ORDER BY spalte").fetchall(), [("Gesamt",), (script,), (quote,)])
             self.assertEqual(db.execute("SELECT name FROM le ORDER BY kuerzel").fetchall(), [(script,), (quote,)])
             self.assertEqual(db.execute("SELECT name, felder FROM dq_abfrage WHERE blattzeile = 29").fetchall(),
                              [(script, json.dumps([quote + comment, "molecular.x"]))])
             self.assertEqual(json.loads(db.execute("SELECT hinweise FROM dq_quelle").fetchone()[0])[-1], script + "<!--")
-            self.assertEqual(self.cells(db)[f"{self.EXTENT}|Fall|{script}"]["LE-A"], (18, 40, 45.0))
+            self.assertEqual(self.cells(db)[f"{self.EXTENT}|Fall|(Wert nicht im Schema)"]["LE-A"], (30, 40, 75.0))
         # the page builds its elements from text nodes and attributes only, never from HTML strings
         template = bd.TEMPLATE.read_text(encoding="utf-8")
         for unsafe in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("):
@@ -685,7 +689,7 @@ class DataQualityTests(Base):
         # "<", ">" and "&" are written as \u escapes, so "<!--", "<!--<script>", "</script>", "-->" and "]]>" never appear in the block
         hostile = list(HOSTILE)
         section = quality(labels={"Gesamt": "Gesamt", "LE-A": "LE-A <!--<script>", "LE-B": "LE-B -->"})
-        line(section, self.EXTENT, "trioGenome")["item"] = "<!--<script></script>-->"
+        next(r for r in section["rows"] if r["item"] == "früh")["item"] = "<!--<script></script>-->"     # a field without a list of values
         section["notes"] += hostile
         d = matrix() | {"data_quality": section, "labels": section["labels"], "notes": hostile + ["Stichtag 2026-04-01", "a & b \u2028 c"]}
         d["rows"][1]["base_label"] = "<!--<script>"                               # into the title of a key figure

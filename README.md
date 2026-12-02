@@ -260,12 +260,12 @@ to 36). Values and paths are those of the BfArM schema, not the spellings of the
 - **Level and base**: every line names what it counts (column `Ebene`: Fall, Variante, Empfehlung,
   Follow-up-Eintrag, ...) and its base (column `Bezug`, e.g. "RD-Fälle mit Erstmeldung im Zeitraum", "Varianten",
   "Therapieempfehlungen", "Follow-up-Einträge"), and has per column group (Gesamt, each LE) the count, the base and
-  the share. Enum fields list all values of the schema, then values not in the schema, then `(fehlt)`. A value not
-  in the schema is listed only if it occurs in at least three cases of the period and at two LEs or more, has at
-  most 24 characters and fewer than 4 digits (never an object); the others are counted together as
-  `(andere Werte, jeweils weniger als 3-mal)`, since such a value can be anything, also an identifier put into the
-  wrong field, and the lines go to every LE. In row 7 (changed fields) a key of the export that isn't a field name
-  of the schema's kind (camelCase, fewer than 4 digits) is shown as `*`. Fill rates count the field
+  the share. Enum fields list the values of the schema and `(fehlt)`. Every value not in the schema is counted in
+  the line `(Wert nicht im Schema)`, whatever its frequency, and the line `(Anzahl verschiedener Werte nicht im Schema)`
+  gives how many distinct ones there are, never their texts (decision of the data holders, 02.12.2026): such a value
+  can be anything, also an identifier put into the wrong field, and the lines go to every LE. In row 7 (changed
+  fields, comparing the effective states before and after a submission, so an omitted `molecular` or `plan` is no
+  change) a field whose path has a key outside the schema is counted as `(Feld nicht im Schema)`. Fill rates count the field
   the line names (a variant has `genes[].code` if one of its genes has a code). Fill rates
   of fields within a list (the variant fields, ...) come at both levels: elements with the field, and cases with at
   least one such element. Complex biomarkers are per case. Counts per unit (variants per case in total and by

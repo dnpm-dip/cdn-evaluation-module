@@ -47,7 +47,7 @@ class PrivacyTests(Base):
         for secret in ("P-0042", "Marfan"):
             self.assertNotIn(secret, database_text(db))
             self.assertNotIn(secret, html)
-        self.assertIn("extra.*", {k for (k,) in db.execute("SELECT kategorie FROM kennzahl")})
+        self.assertIn("(Feld nicht im Schema)", {k for (k,) in db.execute("SELECT kategorie FROM kennzahl")})
 
     def test_the_episode_key_has_the_resolved_le(self):
         subs = [s for s in submissions(n_a=3, n_b=3) if s["content"]["metaData"]["submission"]["type"] == "initial"]
@@ -171,6 +171,71 @@ class DashboardTests(Base):
         kats = {k for (k,) in db.execute("SELECT k.kategorie FROM wert_stand_alle_le w JOIN kennzahl k USING (zeile) WHERE w.wert > 0")}
         self.assertIn("case.diagnosisRd.libraryType: panel", kats)
         self.assertNotIn("case.diagnosisRd.libraryType: wgs", kats)
+
+
+class Round2PrivacyTests(Base):
+    """The second review of 02.12.2026"""
+
+    def test_submission_types_and_codes_are_checked(self):
+        subs = submissions(n_a=4, n_b=4)
+        subs[0]["content"]["metaData"]["submission"]["type"] = "P-0042"
+        subs[1]["content"]["case"]["diagnosisRd"]["diagnoses"].append({"code": "P-0042", "system": "https://www.orpha.net"})
+        subs[2]["content"]["case"]["diagnosisRd"]["diagnoses"].append({"code": "P-0043"})            # no system
+        html, db = self.build("--mode", "datenkranz", self.write("export.json", subs))
+        self.assertNotIn("P-004", database_text(db))
+        self.assertNotIn("P-004", html)
+        kats = {k for (k,) in db.execute("SELECT kategorie FROM kennzahl")}
+        self.assertIn("Typ: " + bd.OTHER_TYPE, kats)
+        self.assertIn("case.diagnosisRd.diagnoses[].code: " + bd.OTHER_CODE, kats)
+
+    def test_an_older_section_is_pooled_on_insert(self):
+        section = quality()
+        extent = next(r for r in section["rows"] if r["item"] == "trioGenome")
+        leak = dict(extent, item="P-0042", key=extent["key"].replace("trioGenome", "P-0042"), in_schema=False,
+                    values={e: {"value": 3, "base": v["base"], "percent": None} for e, v in extent["values"].items()})
+        section["rows"].insert(section["rows"].index(extent) + 1, leak)
+        changed = next(r for r in section["rows"] if r["kind"] == "changes" and r["special"] is None)
+        changed["item"] = "case.extra.patientAlpha"
+        _, db = self.build("--mode", "rd", self.write("rd.json", matrix() | {"data_quality": section}))
+        text = database_text(db)
+        self.assertNotIn("P-0042", text)
+        self.assertNotIn("patientAlpha", text)
+        pooled = db.execute("SELECT w.wert FROM dq_wert w JOIN dq_zeile z USING (datenstand, zeitraum, nr) JOIN dq_le l USING "
+                            "(datenstand, zeitraum, spalte) WHERE z.auspraegung = '(Wert nicht im Schema)' AND l.le = 'LE-A' "
+                            "AND z.schluessel LIKE '19.%'").fetchone()[0]
+        self.assertEqual(pooled, 2 + 3)          # the pooled line of the section plus the value it named
+        self.assertIn("(Feld nicht im Schema)", {k for (k,) in db.execute("SELECT auspraegung FROM dq_zeile")})
+
+    def test_an_episode_is_one_of_its_use_case(self):
+        rare, onco = submissions(n_a=1, n_b=0)[:1], submissions(n_a=1, n_b=0, disease="oncological")[:1]
+        onco[0]["case"] = rare[0]["case"]          # the same LE and local case id in both use cases
+        _, db = self.build("--mode", "datenkranz", self.write("export.json", rare + onco))
+        cases = dict(db.execute("SELECT z.kurz, w.wert FROM wert_stand_alle_le w JOIN kennzahl k USING (zeile) JOIN zeitraum z "
+                                "USING (zeitraum) WHERE k.kategorie LIKE 'Fallzahl%'").fetchall())
+        self.assertEqual(cases, {"Alle": 2, "RD": 1, "MTB": 1})
+        # an object as case key: the order of its fields doesn't make two episodes
+        first, again = submissions(n_a=1, n_b=0)[:1], submissions(n_a=1, n_b=0)[:1]
+        first[0]["case"], again[0]["case"] = {"p": 1, "e": 2}, {"e": 2, "p": 1}
+        again[0]["content"]["metaData"]["submission"]["type"] = "correction"
+        again[0]["submittedAt"] = "2026-03-01T10:00:00"
+        _, db = self.build("--mode", "datenkranz", self.write("export.json", first + again))
+        self.assertEqual(db.execute("SELECT w.wert FROM wert_stand_alle_le w JOIN kennzahl k USING (zeile) WHERE w.zeitraum = 'gesamt' "
+                                    "AND k.kategorie LIKE 'Fallzahl%'").fetchone()[0], 1)
+
+    def test_case_rows_have_the_composed_state(self):
+        first = submissions(n_a=1, n_b=0)[0]
+        first["content"]["molecular"] = {"smallVariants": [{"zygosity": "heterozygous"}]}
+        first["content"]["followUp"] = {"followUpRds": [{"followUpDate": "2026-02-01", "vitalStatus": "living"}]}
+        later = json.loads(json.dumps(first))
+        later["content"]["metaData"]["submission"].update(type="followup", date="2026-03-01")
+        later["submittedAt"] = "2026-03-01T10:00:00"
+        del later["content"]["molecular"]
+        later["content"]["followUp"] = {"followUpRds": [{"followUpDate": "2026-03-01", "vitalStatus": "deceased"}]}
+        _, db = self.build("--mode", "datenkranz", self.write("export.json", [first, later]))
+        kats = {k for (k,) in db.execute("SELECT k.kategorie FROM wert_stand_alle_le w JOIN kennzahl k USING (zeile) WHERE w.wert > 0")}
+        self.assertIn("molecular.smallVariants[].zygosity: heterozygous", kats)
+        self.assertIn("followUp.followUpRds[].vitalStatus: living", kats)
+        self.assertIn("followUp.followUpRds[].vitalStatus: deceased", kats)
 
 
 class DecisionTests(Base):

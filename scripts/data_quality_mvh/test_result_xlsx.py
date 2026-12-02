@@ -111,12 +111,12 @@ class XlsxTests(unittest.TestCase):
         path = self.write(result())
         sheet = read_xlsx(path)["Datenqualität"]
         values = set(sheet.values())
-        self.assertIn("=1+1", values)                # an inline string, not a formula
-        self.assertIn("a<b>&c", values)              # escaped, the control character left out
+        self.assertNotIn("=1+1", values)             # values the schema doesn't have are pooled (02.12.2026)
+        self.assertIn("LE-B <ID & B>", values)       # a text of the export: an inline string, escaped
         with zipfile.ZipFile(path) as z:
             xml = "".join(z.read(n).decode("utf-8") for n in z.namelist())
         self.assertNotIn("<f>", xml)
-        self.assertIn("a&lt;b&gt;&amp;c", xml)
+        self.assertIn("LE-B &lt;ID &amp; B&gt;", xml)
         self.assertIn('name="Anteil %"', xml)
 
     def test_never_the_rueckfragen(self):

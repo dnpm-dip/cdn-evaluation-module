@@ -266,9 +266,12 @@ class FieldTests(unittest.TestCase):
         section = evaluate(rows)
         self.assertEqual(cell(section, 19, "trioGenome"), (1, 7, 14.3))
         self.assertEqual(cell(section, 19, "duoGenome"), (0, 7, 0.0))
-        self.assertEqual(cell(section, 19, "quadGenome"), (4, 7, 57.1))
+        # a value the schema doesn't have is pooled, its text never shown (02.12.2026), with the number of such values
+        self.assertEqual(cell(section, 19, dq.OTHER), (4, 7, 57.1))
+        self.assertNotIn("quadGenome", json.dumps(section))
+        self.assertEqual(cell(section, 19, dq.UNKNOWN_DISTINCT)[0], 1)
         self.assertEqual(cell(section, 19, dq.MISSING), (2, 7, 28.6))
-        self.assertEqual([line(section, 19, v)["in_schema"] for v in ("trioGenome", "quadGenome", dq.MISSING)], [True, False, None])
+        self.assertEqual([line(section, 19, v)["in_schema"] for v in ("trioGenome", dq.OTHER, dq.MISSING)], [True, False, None])
 
     def test_a_value_the_schema_does_not_know_is_listed_only_from_three_cases_on(self):
         # it could be anything, also an identifier of a case put into the wrong field: every LE reads these lines
@@ -286,8 +289,8 @@ class FieldTests(unittest.TestCase):
         self.assertEqual(cell(section, 19, dq.OTHER), (5, 5, 100.0))
         self.assertEqual(cell(section, 19, dq.OTHER, entity="LE-B"), (2, 2, 100.0))
         self.assertFalse(line(section, 19, dq.OTHER)["in_schema"])
-        self.assertEqual(cell(section, 33, dq.OTHER), (6, 11, 54.5))
-        self.assertEqual(cell(section, 33, "homo"), (3, 11, 27.3))       # in three cases: listed
+        self.assertEqual(cell(section, 33, dq.OTHER), (9, 11, 81.8))     # "homo" too: never listed (02.12.2026)
+        self.assertNotIn('"homo"', json.dumps(section))
         self.assertEqual(cell(section, 33, "hemi"), (2, 11, 18.2))       # a value of the schema: always listed
         # the file of an LE has the lines of all LEs: none of them shows such a value either
         self.assertNotIn("TAN-", json.dumps(evaluation.section(entities=[dq.TOTAL, "LE-A"]), ensure_ascii=False))
@@ -295,36 +298,32 @@ class FieldTests(unittest.TestCase):
         odd = [row(submission(f"o{i}", "resend"), patient=f"o{i}", site=("LE-A", "LE-B")[i % 2]) for i in range(3)]
         odd += [row(submission(f"s{i}", "secret-type", date=f"2026-03-0{i + 2}"), patient="o0") for i in range(4)]
         section = evaluate(odd)
-        self.assertEqual((cell(section, 6, "resend"), cell(section, 6, dq.OTHER)), ((3, 7, 42.9), (4, 7, 57.1)))
+        self.assertEqual(cell(section, 6, dq.OTHER), (7, 7, 100.0))
+        self.assertEqual(cell(section, 6, dq.UNKNOWN_DISTINCT)[0], 2)
         self.assertNotIn("secret-type", json.dumps(section))
         # ... counted in the period of the submissions, also if their cases belong to an earlier period
         later = [r for i in range(3) for r in (row(submission(f"i{i}", date="2026-03-10"), patient=f"l{i}", site=("LE-A", "LE-B")[i % 2]),
                                                 row(submission(f"r{i}", "resend", date="2026-05-10"), patient=f"l{i}", site=("LE-A", "LE-B")[i % 2]))]
-        self.assertEqual(cell(evaluate(later, "2026-04-01", "2026-07-01"), 6, "resend"), (3, 3, 100.0))
+        self.assertEqual(cell(evaluate(later, "2026-04-01", "2026-07-01"), 6, dq.OTHER), (3, 3, 100.0))
         quarters = dq.run(Rows(later), resolution=dq.QUARTER)
-        self.assertEqual(cell(quarters.section("2026-Q2"), 6, "resend"), (3, 3, 100.0))
-        self.assertEqual(cell(quarters.section(), 6, "resend"), (3, 6, 50.0))
+        self.assertEqual(cell(quarters.section("2026-Q2"), 6, dq.OTHER), (3, 3, 100.0))
+        self.assertEqual(cell(quarters.section(), 6, dq.OTHER), (3, 6, 50.0))
 
     def test_a_value_that_reads_like_a_special_line_stays_a_value(self):
-        # a site writes "(fehlt)" into the field: that is a value the schema doesn't know, not a missing field
+        # a site writes "(fehlt)" into the field: that is a value the schema doesn't know, not a missing field; pooled
         cases = [rd_case(dq.MISSING)] * 3 + [rd_case(dq.OTHER)] * 3 + [{"diagnosisRd": {}}]
         section = evaluate([row(submission(f"t{i}", case=c), patient=f"p{i}", site=("LE-A", "LE-B")[i % 2]) for i, c in enumerate(cases)])
         self.assertEqual(cell(section, 19, dq.MISSING), (1, 7, 14.3))
-        self.assertEqual(cell(section, 19, '"(fehlt)"'), (3, 7, 42.9))
-        literal = line(section, 19, '"(fehlt)"')
-        self.assertEqual((literal["special"], literal["in_schema"]), (None, False))
-        # a literal of the pooled line is longer than 24 characters: pooled itself, never a line of its own
-        self.assertFalse([r for r in section["rows"] if r["sheet_row"] == 19 and r["item"] == f'"{dq.OTHER}"'])
-        self.assertEqual(cell(section, 19, dq.OTHER), (3, 7, 42.9))
+        self.assertEqual(cell(section, 19, dq.OTHER), (6, 7, 85.7))
+        self.assertEqual(cell(section, 19, dq.UNKNOWN_DISTINCT)[0], 2)
+        self.assertFalse([r for r in section["rows"] if r["sheet_row"] == 19 and r["item"].startswith('"')])
 
     def test_only_simple_and_short_values_of_the_export_are_shown(self):
         cases = [rd_case({"name": "a patient"}), rd_case(["x"])] + [rd_case("free text " * 10)] * 3 + [rd_case(3)] * 3 + [rd_case(" ")] * 3
         section = evaluate([row(submission(f"t{i}", case=c), patient=f"p{i}", site=("LE-A", "LE-B")[i % 2]) for i, c in enumerate(cases)])
         self.assertEqual(cell(section, 19, dq.NOT_SIMPLE), (2, 11, 18.2))
-        self.assertEqual(cell(section, 19, dq.OTHER), (3, 11, 27.3))            # longer than 24 characters: pooled
+        self.assertEqual(cell(section, 19, dq.OTHER), (9, 11, 81.8))            # every value the schema doesn't have
         self.assertNotIn("free text", json.dumps(section))
-        self.assertEqual(cell(section, 19, "3")[0], 3)
-        self.assertEqual(cell(section, 19, "(leer)")[0], 3)
         self.assertNotIn("a patient", json.dumps(section, ensure_ascii=False))
         self.assertIsNone(line(section, 19, dq.NOT_SIMPLE)["in_schema"])
 
@@ -602,7 +601,6 @@ class MarkTests(unittest.TestCase):
             r = line(section, sheet_row, item, name)
             return r["special"], r["in_schema"]
         self.assertEqual(marks(19, "trioGenome"), (None, True))
-        self.assertEqual(marks(19, "quadGenome"), (None, False))                # in three cases: a value the schema hasn't
         self.assertEqual(marks(19, dq.OTHER), ("other", False))                  # rare values, pooled
         self.assertEqual(marks(19, dq.MISSING), ("missing", None))
         self.assertEqual(marks(33, dq.NOT_SIMPLE), ("not_simple", None))
@@ -838,7 +836,8 @@ class OutputTests(unittest.TestCase):
         values = ["=1+1", TAB_FORMULA, " -2+3"]
         rows = [row(submission(f"t{i}", case=rd_case(v)), site=("@LE", "LE-B")[i // 3 % 2], patient=f"p{i}") for i, v in enumerate(values * 3)]
         lines = self.run_main(rows)["out.csv"]
-        self.assertEqual([l[8] for l in lines if l[1] == "19" and l[9] == "3"], ["'" + TAB_FORMULA, "' -2+3", "'=1+1"])
+        # the values themselves are pooled (no text of the export in the lines); the LE label is guarded
+        self.assertFalse([c for l in lines for c in l if c.lstrip("'").strip() in ("=1+1", "-2+3", "=2*3")])
         self.assertEqual(lines[0][12], "'@LE (ID-A)")
         self.assertEqual(dq.text_cell(""), "")
         self.assertEqual(dq.text_cell("a-b"), "a-b")

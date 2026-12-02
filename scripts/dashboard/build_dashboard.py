@@ -463,9 +463,9 @@ def series_blocks(series, cases_item, domain="allgemein"):
 ID_LIKE = re.compile(r"(^id|Id(?=[A-Z]|$)|ID|_id|^tan|Tan(?=[A-Z]|$)|tanC|^patient|identifier|[Aa]ddress|[Nn]ame$|[Cc]omment|[Nn]ote|[Tt]ext$|[Dd]escription)")
 DATE_VALUE = re.compile(r"^\d{4}-\d{2}(-\d{2})?([T ][0-9:.]+(Z|[+-]\d{2}:?\d{2})?)?$")
 # values are published only for the enum fields of the schema (the value lists of data_quality_mvh.py, a few more
-# below), true/false, and the diagnosis codes; a value outside the field's list is named only from 3 cases at 2 LEs on,
-# with at most 24 characters and fewer than 4 digits (dq.identifier_like), else pooled. Every other field (codes,
-# references, identifiers, free text) is counted as filled only.
+# below), true/false, and the diagnosis codes in the format of their coding system; any value outside the field's list
+# is pooled (OTHER_VALUES, decision of 02.12.2026). Every other field (codes, references, identifiers, free text) is
+# counted as filled only.
 ENUM_VALUES = {}
 for _f in dq.fields():
     if _f.kind in (dq.ENUM, dq.TYPES) and not _f.get:
@@ -475,7 +475,16 @@ for _p, _known in (("metaData.gender", ("male", "female", "other", "unknown")), 
                    ("metaData.researchConsents[].noScopeJustification", dq.JUSTIFICATIONS),
                    ("metaData.mvConsent.scope[].type", ("permit", "deny")), ("metaData.mvConsent.scope[].domain", ())):
     ENUM_VALUES.setdefault(_p, set()).update(_known)
-OTHER_VALUES = "andere Werte (nicht in der Werteliste, selten oder wie eine Kennung)"
+OTHER_VALUES = dq.OTHER      # "(Wert nicht im Schema)"
+OTHER_TYPE = "(anderer Wert)"            # metaData.submission.type outside the schema
+# the format of a code of a coding system (diagnoses[].code); a code in another format is pooled (OTHER_CODE)
+CODE_FORMATS = {
+    "https://www.orpha.net": r"(ORPHA:)?\d{1,6}",
+    "http://fhir.de/CodeSystem/bfarm/icd-10-gm": r"[A-Z]\d{2}(\.[0-9A-Z]{1,4})?[+*!†]?",
+    "http://fhir.de/CodeSystem/bfarm/alpha-id": r"I?\d{1,6}",
+    "http://purl.obolibrary.org/obo/hp": r"HP:\d{7}", "https://hpo.jax.org": r"HP:\d{7}",
+}
+OTHER_CODE = "(Code nicht im Format seines Codesystems)"
 FREE_TEXT_NAME = re.compile(r"[Rr]emark|[Ff]ree[Tt]ext|[Ff]reitext|[Cc]omment|[Nn]otes?$|[Bb]emerkung")
 MAX_DISTINCT = 30
 USE_CASE = {"rare": "RD", "oncological": "MTB", "hereditary": "MTB"}
@@ -506,13 +515,13 @@ def load_submissions(path):
         for t in tables:
             for r in t.get("rows") or []:
                 if t.get("name") == "failures" or r.get("content") is None:
-                    failed[(r.get("site") or "?", r.get("useCase") or "?")] += 1
+                    failed[(r.get("site") or "?", r.get("useCase") or "?", utc_month(r.get("submittedAt")))] += 1
                     continue
                 subs.append(([r.get("patient"), r.get("episodeOfCare")], r.get("site"), r.get("useCase"), r.get("submittedAt"), r["content"]))
     elif isinstance(d, list):
         for r in d:
             if r.get("content") is None:
-                failed[(r.get("site") or "?", r.get("useCase") or "?")] += 1
+                failed[(r.get("site") or "?", r.get("useCase") or "?", utc_month(r.get("submittedAt")))] += 1
                 continue
             subs.append(([r.get("case")], r.get("site"), r.get("useCase"), r.get("submittedAt"), r["content"]))
     else:
@@ -524,17 +533,30 @@ def load_submissions(path):
         if le.casefold() == TOTAL.casefold():
             raise SystemExit(f"{path}: LE {le!r}: the name of the column of all LEs is reserved")
         uc = use_case or USE_CASE.get(meta.get("diseaseType"), "unbekannt")
-        key = json.dumps([le] + key)        # the resolved LE belongs to the episode, also without site
-        # dated and ordered as the matrix scripts do: the date of a submission is metaData.submission.date (else that of
-        # submittedAt), the order that of submittedAt parsed to UTC (else the submission's date)
-        day = dq.parse_date(meta.get("date")) or dq.parse_date(str(at or ""))
-        out.append({"key": key, "le": le, "uc": uc, "at": day.isoformat() if day else "", "order": dq.submitted_order(at, content),
-                    "type": meta.get("type") or "unbekannt", "content": content})
+        # the use case and the resolved LE belong to the episode, also without site; an object as case key independent of
+        # the order of its fields
+        key = json.dumps([uc, le] + key, sort_keys=True)
+        # dated and ordered as the matrix scripts do: the date of a submission is metaData.submission.date, else the UTC
+        # date of submittedAt; the order that of submittedAt parsed to UTC (else the submission's date)
+        order = dq.submitted_order(at, content)
+        day = dq.parse_date(meta.get("date")) or (order[1].date() if order[0] == 0 else None)
+        kind = meta.get("type") if meta.get("type") in dq.SUBMISSION_TYPES else OTHER_TYPE
+        out.append({"key": key, "le": le, "uc": uc, "at": day.isoformat() if day else "", "order": order, "type": kind, "content": content})
     return out, failed
 
 
+def utc_month(submitted_at):
+    """YYYY-MM of a submittedAt in UTC, "" if it can't be read"""
+    kind, t, _ = dq.submitted_order(submitted_at)
+    return t.strftime("%Y-%m") if kind == 0 else ""
+
+
 def walk(x, path=""):
-    """(path, value) of every scalar; arrays as [], objects descended"""
+    """(path, value) of every scalar; arrays as [], objects descended; a diagnosis code not in the format of its coding
+    system (CODE_FORMATS) as OTHER_CODE"""
+    if isinstance(x, dict) and path.endswith("diagnoses[]") and "code" in x and not re.fullmatch(
+            CODE_FORMATS.get(x.get("system"), r"(?!)"), str(x.get("code"))):
+        x = {**x, "code": OTHER_CODE}
     if isinstance(x, dict):
         for k, v in x.items():
             yield from walk(v, f"{path}.{k}" if path else k)
@@ -542,7 +564,7 @@ def walk(x, path=""):
         for v in x:
             yield from walk(v, path + "[]")
     elif x is not None and x != "":
-        yield dq.schema_path(path), x       # a key that isn't a field name of the schema's kind (an identifier?) as "*"
+        yield dq.schema_path(path), x       # a path with a key outside the schema (an identifier?) as "(Feld nicht im Schema)"
 
 
 def skipped_name(path):
@@ -620,7 +642,7 @@ def datenkranz_results(subs, failed, min_cell, use_cases):
             return key
 
         mine = [s for s in subs if s["uc"] in ucs]
-        les = sorted({s["le"] for s in mine} | {le for (le, uc) in failed if uc in ucs})
+        les = sorted({s["le"] for s in mine} | {le for (le, uc, _) in failed if uc in ucs})
         # submissions by type and month of the submission
         total_sub = row("Einreichungen", "Einreichungen gesamt")
         type_rows = [row("Einreichungen", f"Typ: {ty}", total_sub, "Einreichungen") for ty in sorted({s["type"] for s in mine})]
@@ -630,10 +652,10 @@ def datenkranz_results(subs, failed, min_cell, use_cases):
             cnt.add(row("Einreichungen", f"Typ: {s['type']}"), s["le"], month)
         groups.append((total_sub, type_rows))
         nc = row("Einreichungen", "Einreichungen nicht konvertierbar")
-        for (le, uc), n in failed.items():
+        for (le, uc, month), n in failed.items():     # by the month of their submittedAt
             if uc in ucs:
                 for _ in range(n):
-                    cnt.add(nc, le, "gesamt")
+                    cnt.add(nc, le, month or "gesamt")
         # cases: episodes with an initial submission, state from the latest non-test submission
         per_case = defaultdict(list)
         for s in mine:
@@ -652,7 +674,8 @@ def datenkranz_results(subs, failed, min_cell, use_cases):
             if ss[-1]["uc"] in ONCOLOGY_USE_CASES:
                 initial = sorted(initial, key=lambda s: (s["at"] or "9999", s["order"]))
             fields = defaultdict(set)
-            for p, v in walk(ss[-1]["content"]):
+            # the episode's state as the matrices compose it: an omitted molecular or plan unchanged, follow-ups by date
+            for p, v in walk(dq.last_state([s["content"] for s in ss])):
                 if p in kind:
                     fields[p].add(v if isinstance(v, (bool, int, float)) else str(v))
             cases.append((ss[-1]["le"], initial[0]["at"][:7], fields))
@@ -665,19 +688,17 @@ def datenkranz_results(subs, failed, min_cell, use_cases):
             parts = []
             label = (lambda v: v)
             if kind[p] == "enum":
-                total, at = defaultdict(int), defaultdict(set)
+                total = defaultdict(int)
                 for le, _, f in cases:
                     for v in f.get(p, ()):
                         total[v] += 1
-                        at[v].add(le)
                 if DIAGNOSIS_CODE_PATH.search(p):
                     # a row per code would show by its name alone that the code occurs: codes of fewer than min_cell
                     # cases in the whole selection are counted together in one row
                     rare, other = {v for v, n in total.items() if suppressed and n < min_cell}, OTHER_CODES.format(min_cell=min_cell)
                 else:
                     known = ENUM_VALUES.get(p, ())
-                    rare = {v for v, n in total.items() if not isinstance(v, bool) and str(v) not in known
-                            and (n < dq.MIN_SHOWN or len(at[v]) < 2 or dq.identifier_like(str(v)))}
+                    rare = {v for v in total if not isinstance(v, bool) and str(v) not in known}
                     other = OTHER_VALUES
                 label = (lambda v, rare=rare, other=other: other if v in rare else v)
             if kind[p] in ("enum", "date"):                  # value rows in sorted order (months ascending)
@@ -746,10 +767,11 @@ def datenkranz_results(subs, failed, min_cell, use_cases):
                        "Alle anderen Zahlen (Gesamt, Einreichungen, Fälle, Füllgrade, andere Werte) sind exakt, auch unter 5." if suppressed else
                        "Keine Unterdrückung (" + ("Onkologie, Entscheidung der Datenhalter vom 26.11.2026" if ucs <= ONCOLOGY_USE_CASES else
                                                   "ohne --min-cell, Entscheidung der Datenhalter vom 02.12.2026") + "): alle Werte exakt, auch unter 5."),
-                      "Werte nur bei den Wertelisten-Feldern des Schemas, true/false und den Diagnosecodes; ein Wert außerhalb der Werteliste "
-                      f"nur ab {dq.MIN_SHOWN} Fällen bei mindestens 2 LE, mit höchstens 24 Zeichen und weniger als 4 Ziffern, sonst unter "
-                      f"'{OTHER_VALUES}'. Datumsfelder als Monate; alle anderen Felder nur als Füllgrad; ein Schlüssel, der kein Feldname "
-                      "nach Art des Schemas ist, als '*'. Nicht ausgewertet (Kennungen, Freitext): " + (", ".join(sorted(skipped)) or "keine") + "."],
+                      "Werte nur bei den Wertelisten-Feldern des Schemas, true/false und den Diagnosecodes im Format ihres Codesystems; "
+                      f"jeder Wert außerhalb der Werteliste unter '{OTHER_VALUES}', ein Code in anderem Format unter '{OTHER_CODE}', ein "
+                      f"Einreichungstyp außerhalb des Schemas als '{OTHER_TYPE}'. Datumsfelder als Monate; alle anderen Felder nur als Füllgrad; "
+                      f"ein Pfad mit einem Schlüssel außerhalb des Schemas als '{dq.UNKNOWN_FIELD}'. Stand je Fall wie in den Matrizen (fehlende "
+                      "molecular/plan unverändert, Follow-ups je Datum). Nicht ausgewertet (Kennungen, Freitext): " + (", ".join(sorted(skipped)) or "keine") + "."],
         }
         if suppressed:
             result.update(min_cell=min_cell, suppressed={"primary": primary, "complementary": 0})
@@ -889,7 +911,9 @@ QUALITY_STATS = {"mindestens 1": "at_least_one", "Summe": "sum", "Mittelwert": "
 QUALITY_SPECIALS = {"(fehlt)": "missing", "(leere Liste)": "empty_list", "(kein einfacher Wert)": "not_simple", "(nicht auswertbar)": "not_readable",
                     "(keine Änderung)": "no_change", "(keine vorherige Submission im Export)": "no_previous",
                     "(keine Korrekturen/Ergänzungen im Zeitraum)": "no_changes"}
-QUALITY_OTHER = re.compile(r"\(andere Werte, jeweils weniger als \d+-mal\)")
+QUALITY_OTHER = re.compile(r"\(andere Werte, jeweils weniger als \d+-mal\)|\(Wert nicht im Schema\)")
+# the values of the schema per query (query_id as data_quality_mvh.py builds it), to pool the values of older sections
+QUALITY_KNOWN = {f.id: set(f.known) for f in dq.fields() if f.kind in (dq.ENUM, dq.TYPES)}
 QUALITY_PER_CASE = "Eingabe in mindestens einem Eintrag"
 QUALITY_VALUE_KINDS = ("enum", "types", "episodes", "changes")       # kinds whose lines are values of a field
 
@@ -936,7 +960,46 @@ def normalise_quality(s):
                      "base_label": text(r.get("base_label")), "item": item, "unit": text(r.get("unit")), "in_schema": known, "special": special,
                      "stat": stat, "per_case": per_case, "by_diagnosis_code": r.get("by_diagnosis_code") is True,
                      "values": r.get("values") if isinstance(r.get("values"), dict) else None, "note": text(r.get("note"))})
-    return rows
+    return repool(rows)
+
+
+def repool(rows):
+    """
+    The lines of a section with every value the schema doesn't have pooled, as data_quality_mvh.py does since 02.12.2026:
+    a section of an older version can name such a value (also an identifier). An enum or type line whose value isn't one
+    of the schema (not in the list of its query, whatever the file says; for a query unknown here in_schema false; the
+    pooled line of older versions) goes into the line
+    "(Wert nicht im Schema)", a changed field (row 7) with a key outside the schema into "(Feld nicht im Schema)"; the
+    counts of the same column are added, the share computed again from the base.
+    """
+    out, pools = [], {}
+    for r in rows:
+        if r["kind"] == "changes" and r["special"] is None and dq.schema_path(r["item"]) != r["item"]:
+            item, special = dq.UNKNOWN_FIELD, "unknown_field"
+        elif r["kind"] in ("enum", "types") and r["special"] in (None, "other") and (
+                r["special"] == "other" or (r["item"] not in QUALITY_KNOWN[r["query_id"]] if r["query_id"] in QUALITY_KNOWN
+                                            else r["in_schema"] is False)):
+            item, special = dq.OTHER, "other"
+        else:
+            out.append(r)
+            continue
+        pool = pools.get((r["query_id"], r["level"], item))
+        if pool is None:
+            pool = pools[(r["query_id"], r["level"], item)] = dict(r, item=item, special=special, key=f"{r['query_id']}|{r['level']}|{item}",
+                                                                in_schema=False if special == "other" else None, values={})
+            out.append(pool)
+        for e, v in (r["values"] or {}).items():
+            v = v if isinstance(v, dict) else {}
+            had = pool["values"].get(e)
+            if had is None:
+                pool["values"][e] = dict(v)
+                continue
+            value = (had.get("value") + v.get("value") if number(had.get("value")) is not None and number(v.get("value")) is not None
+                     else next((x for x in (had.get("value"), v.get("value")) if isinstance(x, str)), had.get("value")))
+            base = had.get("base") if had.get("base") == v.get("base") else None
+            pool["values"][e] = {"value": value, "base": base,
+                                 "percent": round(100 * value / base, 1) if number(value) is not None and number(base) else None}
+    return out
 
 
 def insert_quality(db, run, s, queries):
@@ -1292,7 +1355,7 @@ def main(argv=None):
             raise SystemExit("--time-series is not used in mode datenkranz (the months come from the submissions)")
         for name, date, path, _ in parsed:
             subs, failed = load_submissions(path)
-            ucs = sorted({s["uc"] for s in subs} | {uc for _, uc in failed})
+            ucs = sorted({s["uc"] for s in subs} | {uc for _, uc, _ in failed})
             sup = {uc: uc not in ONCOLOGY_USE_CASES and args.min_cell >= 2 for uc in ucs}
             # no "Alle" next to a suppressed use case: Alle minus an exact (MTB) or separately suppressed use case
             # (unknown) would give the RD cells away; the use cases are never added up

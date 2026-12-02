@@ -131,11 +131,15 @@ builder writes them into the markup and the leading comment.
   fields: paths with a segment like `id`, `*Id`, `tan*`, `tanC`, `patient`, `identifier`, `address*`, `*name`,
   `comment`, `note`, `*text`, `description`, `*remark`, `freeText`, `Freitext`, `Bemerkung` are skipped. Values are
   shown only for an allow-list: the enum fields of the schema (the value lists of `data_quality_mvh.py` and a few
-  more, `ENUM_VALUES`), true/false and the diagnosis codes. A value outside its field's list is named only from 3
-  cases at 2 LEs on, with at most 24 characters and fewer than 4 digits, else pooled; every other field (references,
-  identifiers, codes, free text) shows its fill rate only, so no identifier becomes a value label. A key of the
-  export that isn't a field name of the schema's kind (camelCase, fewer than 4 digits) is shown as `*`. The episode
-  of a submission is keyed by its resolved LE (site, else submitterId), also without site. The skipped paths are listed by name in the notes of the page; the case count
+  more, `ENUM_VALUES`), true/false and the diagnosis codes in the format of their coding system (`CODE_FORMATS`:
+  ORPHA, ICD-10-GM, Alpha-ID, HPO; any other as `(Code nicht im Format seines Codesystems)`). Every value outside its
+  field's list is pooled as `(Wert nicht im Schema)`, a submission type outside the schema as `(anderer Wert)`; every
+  other field (references, identifiers, codes, free text) shows its fill rate only, so no identifier becomes a value
+  label. A path with a key outside the schema (`SCHEMA_KEYS` of `data_quality_mvh.py`) is `(Feld nicht im Schema)`.
+  An episode is keyed by use case, resolved LE (site, else submitterId), patient and episode (an object as key
+  independent of the order of its fields); its state is composed as in the matrices (an omitted `molecular`/`plan`
+  unchanged, follow-ups by date). Submissions and failures are dated as in the matrices (`metaData.submission.date`,
+  else the UTC date of `submittedAt`). Data-quality sections of older results are pooled the same way on reading. The skipped paths are listed by name in the notes of the page; the case count
   in the notes is the one shown (suppressed where the cell is).
 - **Suppression applies to rare diseases (SE/RD) only.** Since 02.12.2026 the RD matrix is exact by default (`min_cell` 0): an RD result is treated as suppressed only if it says so (`min_cell` 2 or more, or no `min_cell` in older files); one that says it isn't but has `<5` cells is refused. By decision of the data holders (26.11.2026) oncology data
   is not suppressed: mode `onko` and the use case MTB of mode `datenkranz` show every value exactly, also below 5, and

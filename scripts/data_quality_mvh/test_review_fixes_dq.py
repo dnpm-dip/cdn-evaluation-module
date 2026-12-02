@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 import data_quality_mvh as dq
-from test_data_quality_mvh import cell, evaluate, rd_case, row, submission
+from test_data_quality_mvh import cell, evaluate, onco, rd_case, row, submission
 
 
 def quiet(function, *args):
@@ -26,29 +26,30 @@ class PrivacyTests(unittest.TestCase):
         self.assertNotIn("P-00042", json.dumps(section))
         self.assertEqual(cell(section, 20, dq.OTHER), (3, 3, 100.0))
 
-    def test_the_guard_on_unknown_values(self):
+    def test_every_unknown_value_is_pooled(self):
         def at(value, sites):
             return [row(submission(f"{value}{i}", case=rd_case(libraryType=value)), site=site, patient=f"{value}{i}")
                     for i, site in enumerate(sites)]
-        rows = (at("wgsx", ("LE-A", "LE-B", "LE-A"))                       # 3 cases at 2 LEs: named
-                + at("lr", ("LE-A", "LE-A", "LE-A"))                       # 3 cases at one LE: pooled
-                + at("x1234", ("LE-A", "LE-B", "LE-A"))                    # 4 digits: pooled
-                + at("a-very-long-value-of-some-kind", ("LE-A", "LE-B", "LE-B")))    # longer than 24 characters: pooled
+        # strict (02.12.2026): whatever its frequency, number of LEs, length or digits, no value outside the schema is named
+        rows = (at("p42", ("LE-A", "LE-B", "LE-A")) + at("lr", ("LE-A", "LE-A", "LE-A"))
+                + at("a-very-long-value-of-some-kind", ("LE-A", "LE-B", "LE-B")))
         section = evaluate(rows)
-        self.assertEqual(cell(section, 20, "wgsx")[0], 3)
-        self.assertEqual(cell(section, 20, dq.OTHER)[0], 9)
-        for hidden in ("lr", "x1234", "a-very-long"):
+        self.assertEqual(cell(section, 20, dq.OTHER), (9, 9, 100.0))
+        self.assertEqual(cell(section, 20, dq.UNKNOWN_DISTINCT)[0], 3)
+        self.assertEqual(cell(section, 20, dq.UNKNOWN_DISTINCT, entity="LE-B")[0], 2)
+        for hidden in ("p42", "lr", "a-very-long"):
             self.assertNotIn(f'"{hidden}', json.dumps(section))
 
     def test_a_key_of_the_export_is_no_line_of_the_changed_fields(self):
         rows = [row(submission("t1", case=rd_case(), date="2026-03-01")),
-                row(submission("t2", "correction", case={**rd_case(), "extra": {"PATIENT-EXAMPLE": "x", "p0042": 1}},
+                row(submission("t2", "correction", case={**rd_case(), "extra": {"PATIENT-EXAMPLE": "x", "p0042": 1, "patientAlpha": 2}},
                                date="2026-03-02"))]
         section = evaluate(rows)
         text = json.dumps(section)
         self.assertNotIn("PATIENT-EXAMPLE", text)
         self.assertNotIn("p0042", text)
-        self.assertEqual(cell(section, 7, "case.extra.*"), (1, 1, 100.0))
+        self.assertNotIn("patientAlpha", text)
+        self.assertEqual(cell(section, 7, dq.UNKNOWN_FIELD), (1, 1, 100.0))
 
     def test_no_abbreviated_options(self):
         with self.assertRaises(SystemExit) as caught:
@@ -113,6 +114,24 @@ class RobustnessTests(unittest.TestCase):
                 else:
                     with self.assertRaises(ValueError, msg=rows[:20]):
                         list(dq.Export(path).rows())
+
+
+class Round2Tests(unittest.TestCase):
+    """The second review of 02.12.2026"""
+
+    def test_an_omitted_molecular_or_plan_is_no_change(self):
+        molecular = {"smallVariants": [{"zygosity": "hemi"}]}
+        rows = [row(submission("t1", molecular=molecular, plan={"recommendedTherapies": [{"type": "causal"}]})),
+                row(submission("t2", "correction", date="2026-03-02"))]
+        section = evaluate(rows)
+        self.assertEqual(cell(section, 7, dq.NO_CHANGE), (1, 1, 100.0))
+
+    def test_two_unknown_values_of_one_unit_count_once(self):
+        def rec():
+            return {"recommendedSystemicTherapies": [{"evidenceLevelDetails": ["extraA", "extraB"]}]}
+        section = evaluate([row(onco(f"t{i}", plan=rec()), patient=f"p{i}") for i in range(3)])
+        self.assertEqual(cell(section, 90, dq.OTHER, name="evidenceLevel Detail"), (3, 3, 100.0))
+        self.assertEqual(cell(section, 90, dq.UNKNOWN_DISTINCT, name="evidenceLevel Detail")[0], 2)
 
 
 if __name__ == "__main__":

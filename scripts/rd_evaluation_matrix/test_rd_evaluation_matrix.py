@@ -7,10 +7,12 @@ import os
 import random
 import tempfile
 import unittest
+import zipfile
 from datetime import date
 from types import SimpleNamespace
 
 import rd_evaluation_matrix as rdm
+from rd_evaluation_matrix import dq
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -720,6 +722,137 @@ class FillTemplateLineTests(unittest.TestCase):
         self.assertIn("keine Sekundärunterdrückung", primary)
         self.assertTrue(line("diagnoses").startswith("Nur Diagnosezeilen"))    # written before 26.11.2026
         self.assertTrue(line("all").startswith("Zellen mit weniger als 5"))
+
+
+def quality(result, sheet_row, item, entity=rdm.TOTAL, name=None):
+    """(value, base, percent) of a line of the section data_quality"""
+    rows = [r for r in result["data_quality"]["rows"] if r["sheet_row"] == sheet_row and r["item"] == item
+            and name in (None, r["name"])]
+    if len(rows) != 1:
+        raise KeyError(f"{sheet_row} | {item}: {len(rows)} lines")
+    v = rows[0]["values"][entity]
+    return v["value"], v["base"], v["percent"]
+
+
+class DataQualityTests(unittest.TestCase):
+    """The section data_quality: the queries of data_quality_mvh.py for the RD cases of the matrix"""
+
+    def rows(self):
+        variants = {"smallVariants": [{"zygosity": "hemi"}, {}]}
+        return [
+            row("a", datenkranz("t1", submitted="2025-03-01", extent="singleGenome"), "2025-03-01T10:00:00", "LE-A"),
+            # the correction is the last state of case a, its molecular too
+            row("a", datenkranz("t2", "correction", submitted="2025-04-01", molecular=variants), "2025-04-01T10:00:00", "LE-A"),
+            row("b", datenkranz("t3", submitted="2025-03-05", extent="duoGenome", orpha=None), "2025-03-05T10:00:00", "LE-B"),
+            row("c", datenkranz("t4", submitted="2025-07-01"), "2025-07-01T10:00:00", "LE-B"),
+            row("d", datenkranz("t5", "test", submitted="2025-03-02"), "2025-03-02T10:00:00", "LE-B"),
+            row("e", datenkranz("t6", "followup", submitted="2025-03-03"), "2025-03-03T10:00:00", "LE-B"),
+        ]
+
+    def test_the_cases_of_the_matrix_in_their_last_state(self):
+        result = run(self.rows())
+        section = result["data_quality"]
+        self.assertEqual((section["entities"], section["labels"]), (result["entities"], result["labels"]))
+        self.assertEqual({r["section"] for r in section["rows"]}, {"Metadaten", "RD Case"})
+        n = get(result, "Fälle", "Fallzahl gesamt (Episoden mit Erstmeldung)")
+        self.assertEqual(quality(result, 4, dq.WITH_INITIAL), (n, 4, 75.0))
+        self.assertEqual(quality(result, 4, dq.WITHOUT_INITIAL), (1, 4, 25.0))
+        self.assertEqual(quality(result, 19, "trioGenome"), (2, 3, 66.7))            # case a once, as corrected
+        self.assertEqual(quality(result, 19, "trioGenome", "LE-A"), (1, 1, 100.0))
+        self.assertEqual(quality(result, 19, "duoGenome", "LE-B"), (1, 2, 50.0))
+        self.assertEqual(quality(result, 33, "hemi"), (1, 2, 50.0))
+        self.assertEqual(quality(result, 33, dq.PRESENT_ANY), (1, 1, 100.0))
+        self.assertEqual(quality(result, 6, "test"), (1, 6, 16.7))
+        self.assertEqual(quality(result, 7, "molecular.smallVariants[].zygosity"), (1, 1, 100.0))
+
+    def test_the_period_of_the_matrix(self):
+        result = run(self.rows(), start=date(2025, 1, 1), end=date(2025, 4, 1))
+        self.assertEqual(get(result, "Fälle", "Fallzahl gesamt (Episoden mit Erstmeldung)"), 2)
+        self.assertEqual(quality(result, 4, dq.WITH_INITIAL), (2, 3, 66.7))
+        self.assertEqual(quality(result, 19, "trioGenome"), (1, 2, 50.0))       # the state of the later correction
+        self.assertEqual(quality(result, 7, dq.NO_CHANGES), (0, 0, None))       # the correction itself is after the period
+        total, parts = rdm.run_joint(self.rows(), [], HEADS, [(date(2025, 1, 1), date(2025, 4, 1)), (date(2025, 4, 1), date(2025, 10, 1))],
+                                     REFERENCE, min_cell=1)
+        self.assertEqual([quality(r, 4, dq.WITH_INITIAL)[0] for r in (total, *parts)], [3, 2, 1])
+
+    def test_only_the_lines_by_diagnosis_code_are_suppressed_as_the_matrix(self):
+        without = "no matching code exists, ohne Orpha-Code"
+        result = run(self.rows(), min_cell=5)
+        # the matrix hides the cases of an LE without Orpha code, so the section must not show them as a base
+        self.assertEqual(get(result, "Orphacode", "Erkr. ohne Orphacode (keine Orphanet-Kodierung)", "LE-B"), "<5")
+        self.assertEqual(quality(result, 23, "true", "LE-B", without), (0, "<5", None))
+        self.assertEqual(quality(result, 23, dq.MISSING, "LE-B", without), ("<5", "<5", None))
+        self.assertEqual(quality(result, 23, dq.MISSING, "LE-A", without), (0, 0, None))
+        self.assertEqual(quality(result, 23, dq.MISSING, rdm.TOTAL, without), (1, 1, 100.0))     # Gesamt is exact
+        # nothing else: every other line is exact, also below 5
+        section = result["data_quality"]
+        by_code = [r for r in section["rows"] if r["by_diagnosis_code"]]
+        self.assertEqual({r["name"] for r in by_code}, {without, "no matching code exists, weniger als drei Codesysteme"})
+        cells = [v[k] for r in section["rows"] if r["values"] and not r["by_diagnosis_code"] for v in r["values"].values() for k in v]
+        self.assertFalse([c for c in cells if isinstance(c, str)])
+        self.assertEqual(quality(result, 19, "duoGenome", "LE-B"), (1, 2, 50.0))
+        self.assertEqual(quality(result, 23, dq.MISSING, "LE-B", "no matching code exists"), (2, 2, 100.0))
+        hidden = sum(v[k] == "<5" for r in by_code for v in r["values"].values() for k in ("value", "base"))
+        # without Orpha code: the base in three lines and one count of LE-B; fewer than three code systems: the same of both LEs
+        self.assertEqual((section["suppressed"], hidden), (12, 12))
+        self.assertIn("12 Zellen", section["notes"][-1])
+        self.assertNotIn(dq.NOT_SUPPRESSED, section["notes"])
+        # --min-cell 1 suppresses nothing
+        exact = run(self.rows(), min_cell=1)
+        self.assertEqual(quality(exact, 23, dq.MISSING, "LE-B", without), (1, 1, 100.0))
+        self.assertEqual(exact["data_quality"]["suppressed"], 0)
+
+    def test_only_rd_submissions(self):
+        other = datenkranz("t9")
+        other["metaData"]["submission"]["diseaseType"] = "oncological"
+        result = run(self.rows() + [row("z", other, site="LE-A")])
+        self.assertEqual(quality(result, 10, "rare"), (3, 3, 100.0))
+        self.assertEqual(quality(result, 6, "initial")[0], 3)
+
+
+class XlsxTests(unittest.TestCase):
+
+    def main(self, *args):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = os.path.join(tmp.name, "in.json")
+        entries = [{"case": f"secret-case-{i}", "site": "LE-A", "submittedAt": "2025-03-01T00:00:00",
+                    "content": datenkranz(f"SECRET-TAN-{i}", plan_date="2028-01-01", orpha=None if i else "ORPHA:558")}
+                   for i in range(3)]
+        with open(path, "w") as f:
+            json.dump(entries, f)
+        out = os.path.join(tmp.name, "matrix")
+        with contextlib.redirect_stderr(io.StringIO()):
+            rdm.main([path, "--output", out, *args])
+        with open(out + ".json", encoding="utf-8") as f:
+            result = json.load(f)
+        xml = None
+        if os.path.exists(out + ".xlsx"):
+            with zipfile.ZipFile(out + ".xlsx") as z:
+                xml = "".join(z.read(n).decode("utf-8") for n in z.namelist())
+        return result, xml, sorted(os.listdir(tmp.name))
+
+    def test_no_workbook_unless_asked_for(self):
+        _, xml, files = self.main()
+        self.assertIsNone(xml)
+        self.assertEqual(files, ["in.json", "matrix.csv", "matrix.json", "matrix_rueckfragen.csv"])
+
+    def test_the_workbook_never_has_the_rueckfragen(self):
+        for args in (("--xlsx",), ("--xlsx", "--rueckfragen-per-le")):
+            result, xml, files = self.main(*args)
+            self.assertIn("matrix.xlsx", files)
+            self.assertEqual("problems" in result, "--rueckfragen-per-le" not in args)
+            for secret in ("secret-case", "SECRET-TAN"):
+                self.assertNotIn(secret, xml, args)
+            for sheet in ("Anzahl", "Basis", "Anteil %", "Datenqualität", "Hinweise"):
+                self.assertIn(f'<sheet name="{sheet}"', xml)
+
+    def test_the_workbook_has_the_numbers_of_the_json(self):
+        result, xml, _ = self.main("--xlsx", "--rueckfragen-per-le")
+        self.assertEqual(get(result, "Orphacode", "Erkr. ohne Orphacode (keine Orphanet-Kodierung)", "LE-A"), "<5")
+        self.assertIn(">&lt;5</t>", xml)                                         # suppressed in the workbook too
+        self.assertEqual(quality(result, 4, dq.WITH_INITIAL, "LE-A"), (3, 3, 100.0))
+        self.assertIn(">RD-Fälle mit Erstmeldung im Zeitraum</t>", xml)
 
 
 if __name__ == "__main__":

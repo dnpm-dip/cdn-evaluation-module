@@ -7,9 +7,11 @@ import os
 import random
 import tempfile
 import unittest
+import zipfile
 from datetime import date
 
 import dnpm_evaluation_matrix as dm
+from dnpm_evaluation_matrix import dq
 
 MDAT_RESEARCH_USE = "2.16.840.1.113883.3.1937.777.24.5.3.8"
 REFERENCE = date(2026, 11, 1)
@@ -977,7 +979,7 @@ class InputOutputTests(unittest.TestCase):
             with open(out + "_rueckfragen.csv", encoding="utf-8-sig") as f:
                 problem_lines = f.read().splitlines()
         self.assertEqual(set(result), {"title", "period", "reference_date", "cutoff", "entities", "labels", "rows",
-                                       "notes", "time_series"})       # no case keys
+                                       "notes", "time_series", "data_quality"})       # no case keys
         self.assertEqual(lines[0], "LE;Abschnitt;Kategorie;Einheit;Wert;Bezug;Basis;Anteil (%)")
         self.assertIn("Gesamt;Geschlecht;w;Anzahl;1;Fälle;1;100,0", lines)
         self.assertIn("LE-A (LE-A-ID);2025-03;Geschlecht;w;Anzahl;1;Fälle;1;100,0", series_lines)
@@ -1184,6 +1186,92 @@ def mock_chunk(size):
         yield
     finally:
         dm.JsonStream.CHUNK = previous
+
+
+def quality(result, sheet_row, item, entity=dm.TOTAL, name=None):
+    """(value, base, percent) of a line of the section data_quality"""
+    rows = [r for r in result["data_quality"]["rows"] if r["sheet_row"] == sheet_row and r["item"] == item
+            and name in (None, r["name"])]
+    if len(rows) != 1:
+        raise KeyError(f"{sheet_row} | {item}: {len(rows)} lines")
+    v = rows[0]["values"][entity]
+    return v["value"], v["base"], v["percent"]
+
+
+class DataQualityTests(unittest.TestCase):
+    """The section data_quality: the queries of data_quality_mvh.py for the oncology cases of the matrix"""
+
+    def rows(self):
+        molecular = {"smallVariants": [{"genomicSource": "somatic"}], "complexBiomarkers": [{"tmb": 4.2}]}
+        return [
+            row("a", datenkranz("t1", submitted="2025-03-01", grading="1", molecular=molecular)),
+            # the follow-up is the last state of case a; it comes without molecular
+            row("a", datenkranz("t2", "followup", submitted="2025-09-01", grading="2", follow_ups=[follow_up()])),
+            row("b", datenkranz("t3", submitted="2025-03-05", disease="hereditary", tnm=()), site="LE-B"),
+            row("c", datenkranz("t4", submitted="2025-07-01"), site="LE-B"),
+            row("d", datenkranz("t5", "test", submitted="2025-03-02"), site="LE-B"),
+            row("e", datenkranz("t6", "correction", submitted="2025-03-03"), site="LE-B"),
+        ]
+
+    def test_the_cases_of_the_matrix_in_their_last_state(self):
+        result = run(self.rows())
+        section = result["data_quality"]
+        self.assertEqual((section["entities"], section["labels"]), (result["entities"], result["labels"]))
+        self.assertEqual({r["section"] for r in section["rows"]}, {"Metadaten", "Oncology"})
+        n = get(result, "Fälle", "Fallzahl gesamt (Episoden mit Erstmeldung)")
+        self.assertEqual(quality(result, 4, dq.WITH_INITIAL), (n, 4, 75.0))
+        self.assertEqual(quality(result, 10, "hereditary"), (1, 3, 33.3))
+        self.assertEqual(quality(result, 57, "2"), (1, 3, 33.3))                 # case a once, in its last state
+        self.assertEqual(quality(result, 57, "1"), (0, 3, 0.0))
+        self.assertEqual(quality(result, 84, dq.PRESENT), (1, 1, 100.0))         # molecular of the initial submission
+        self.assertEqual(quality(result, 59, dq.TNM[0], "LE-B"), (1, 2, 50.0))
+        self.assertEqual(quality(result, 101, "living"), (1, 1, 100.0))
+        self.assertEqual(quality(result, 6, "test"), (1, 6, 16.7))
+        self.assertEqual(quality(result, 7, dq.NO_PREVIOUS), (1, 1, 100.0))
+
+    def test_the_period_of_the_matrix_and_no_time_series(self):
+        result = run(self.rows(), start=date(2025, 1, 1), end=date(2025, 4, 1))
+        self.assertEqual(get(result, "Fälle", "Fallzahl gesamt (Episoden mit Erstmeldung)"), 2)
+        self.assertEqual(quality(result, 4, dq.WITH_INITIAL), (2, 3, 66.7))
+        self.assertEqual(quality(result, 57, "2"), (1, 2, 50.0))                 # the state of the later follow-up
+        self.assertEqual(quality(result, 6, "followup")[0], 0)                   # the submission itself is after the period
+
+    def test_only_oncology_submissions(self):
+        rare = datenkranz("t9", disease="rare")
+        result = run(self.rows() + [row("z", rare)])
+        self.assertEqual(quality(result, 10, "rare"), (0, 3, 0.0))
+        self.assertEqual(quality(result, 6, "initial")[0], 3)
+
+    def test_the_same_section_from_a_file_read_in_passes(self):
+        rows = self.rows()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "export.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(export_json(rows), f)
+            with contextlib.redirect_stderr(io.StringIO()):
+                streamed = dm.run_file(dm.InputFile(path), None, None, REFERENCE)
+        self.assertEqual(streamed["data_quality"]["rows"], run(rows)["data_quality"]["rows"])
+
+    def test_the_workbook_has_no_rueckfragen(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "in.json")
+            with open(path, "w") as f:
+                json.dump([{"case": "secret-case", "site": "LE-A", "submittedAt": "2025-03-01T00:00:00",
+                            "content": datenkranz("SECRET-TAN", mtb="2025-04-01")}], f)
+            out = os.path.join(tmp, "matrix")
+            for args in ((), ("--rueckfragen-per-le",)):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    dm.main([path, "--output", out, "--reference-date", "2026-11-01", "--xlsx", *args])
+                with zipfile.ZipFile(out + ".xlsx") as z:
+                    xml = "".join(z.read(n).decode("utf-8") for n in z.namelist())
+                for secret in ("secret-case", "SECRET-TAN"):
+                    self.assertNotIn(secret, xml)
+                for sheet in ("Anzahl", "Basis", "Anteil %", "Datenqualität", "Hinweise"):
+                    self.assertIn(f'<sheet name="{sheet}"', xml)
+                self.assertIn(">Onkologie-Fälle mit Erstmeldung im Zeitraum</t>", xml)
+            with contextlib.redirect_stderr(io.StringIO()):
+                dm.main([path, "--output", os.path.join(tmp, "plain"), "--reference-date", "2026-11-01"])
+            self.assertFalse(os.path.exists(os.path.join(tmp, "plain.xlsx")))
 
 
 if __name__ == "__main__":

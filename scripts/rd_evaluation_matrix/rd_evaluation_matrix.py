@@ -14,7 +14,11 @@ Input, either
 
 Output (<output> without extension):
   <output>.json          every value, in total and per LE, the cases to clarify with the LEs (not with
-                         --rueckfragen-per-le), notes
+                         --rueckfragen-per-le), notes, and under "data_quality" the data-quality queries of
+                         ../data_quality_mvh/data_quality_mvh.py for the RD cases (metadata and RD rows of the
+                         query sheet; counts per case in its last state, each with base and share)
+  <output>.xlsx          with --xlsx: the same as workbook (sheets Anzahl, Basis, Anteil %, Datenqualität,
+                         Hinweise), written without a template and without openpyxl; never with the Rückfragen
   <output>.csv           long table LE | Abschnitt | Kategorie | Einheit | Wert | Bezug | Basis | Anteil
   <output>_rueckfragen.csv  cases to clarify with their LE (contains case keys of all LEs: only for the KDK);
                          with --rueckfragen-per-le (recommended) instead one <output>_rueckfragen_<LE>.csv per LE
@@ -23,15 +27,16 @@ Orphacode, the disease groups with their status rows, "Diagnose ohne Erkrankungs
 LE's count of 1 to --min-cell - 1 (default 5, 1 disables) is shown as "<5", in all outputs except the Rückfragen
 (primary suppression only, decision of the data holders of 27.11.2026). There is no complementary suppression: a
 suppressed count can follow from shown sums (Gesamt, the group totals, the other quarters). Gesamt and every other
-count, share and duration are exact, also the diagnosis status and rates.
+count, share and duration are exact, also the diagnosis status and rates. The section "data_quality" has no rows
+derived from the diagnosis codes and isn't suppressed.
 Follow-up (FU_SECTIONS): cases with GFK2 due, current or overdue at --reference-date with the interval
 --follow-up-months (default 12), days from GFK2 to the first follow-up, mandatory fields of the follow-ups.
-The xlsx is written from the JSON by fill_template.py (needs openpyxl).
+To fill a styled template instead of --xlsx: fill_template.py (needs openpyxl and the template).
 
 Example:
   python3 rd_evaluation_matrix.py export-datenkranz_2026-10-30_10-00-00.json \\
-    --orphanet en_product7.xml --from 2024-07-01 --until 2026-01-01 --output matrix
-  uv run fill_template.py matrix.json Auswertmatrix_Template.xlsx --output matrix.xlsx
+    --orphanet en_product7.xml --from 2024-07-01 --until 2026-01-01 --rueckfragen-per-le --xlsx --output matrix
+  uv run fill_template.py matrix.json Auswertmatrix_Template.xlsx --output matrix_template.xlsx
 """
 
 import argparse
@@ -47,6 +52,11 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from types import SimpleNamespace
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data_quality_mvh"))
+
+import data_quality_mvh as dq   # noqa: E402
+import result_xlsx              # noqa: E402
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1125,7 +1135,45 @@ def run(rows, failures, heads, start, end, reference_date, min_cell=5, min_medic
         suppress_scope=SUPPRESS_CODES, follow_up_months=FU_MONTHS):
     """The matrix of the cases with initial submission in [start, end) (None: open), suppressed (primary only)"""
     ev = evaluate(rows, failures, heads, start, end, reference_date, min_medical_days, suppress_scope, follow_up_months)
-    return render(ev, min_cell)
+    result = render(ev, min_cell)
+    result["data_quality"] = data_quality(rows, start, end, result["entities"], result["labels"], min_cell)
+    return result
+
+
+def data_quality(rows, start, end, entities, labels, min_cell):
+    """
+    The section "data_quality" of the result: the queries of data_quality_mvh.py (metadata and RD) for the RD
+    submissions, the episodes and their LE built as in build_cases. It counts every episode with a dated initial
+    submission in [start, end), also a case the matrix can't read (Rückfrage), by its earliest initial submission.
+    Suppressed as the matrix, primary only: in the lines that depend on the diagnosis codes ("by_diagnosis_code": the
+    cases without Orpha code are a row of section Orphacode too) an LE's count or base of 1 to min_cell - 1 is
+    "<min_cell", its share left out. Every other line is exact.
+    """
+    quality = dq.Evaluation(start, end, diseases=dq.RARE)
+    episodes = {}
+    for row in rows:
+        if row.content.get("metaData", {}).get("submission", {}).get("diseaseType") != "rare":
+            continue
+        quality.submission(leistungserbringer(row), row.content)
+        if submission_type(row.content) != "test":
+            episodes.setdefault(row.case, []).append(row)
+    for subs in episodes.values():
+        subs = sorted(subs, key=submitted_order)
+        quality.episode(leistungserbringer(subs[0]), [r.content for r in subs])
+    section = quality.section(entities=entities, labels=labels)
+    hidden = 0
+    for r in section["rows"]:
+        for name, v in r["values"].items() if r["by_diagnosis_code"] else ():
+            small = [k for k in ("value", "base") if name != TOTAL and 0 < v[k] < min_cell]
+            v.update({k: f"<{min_cell}" for k in small}, **({"percent": None} if small else {}))
+            hidden += len(small)
+    section["suppressed"] = hidden
+    section["notes"] = [n for n in section["notes"] if n != dq.NOT_SUPPRESSED] + [
+        "Keine Zellen unterdrückt (--min-cell 1)." if min_cell <= 1 else
+        f"Unterdrückt wie die Diagnosezeilen der Matrix, nur primär: in den Zeilen, die von den Diagnosecodes abhängen "
+        f"(Zeile 23 ohne Orpha-Code und mit weniger als drei Codesystemen), Fallzahl und Basis eines LE von 1 bis "
+        f"{min_cell - 1} (<{min_cell}), {hidden} Zellen. Alle anderen Zeilen und Gesamt sind exakt."]
+    return section
 
 
 def run_joint(rows, failures, heads, periods, reference_date, min_cell=5, min_medical_days=14,
@@ -1357,14 +1405,16 @@ def write_json(path, result, per_le=False):
         json.dump({k: v for k, v in result.items() if not (per_le and k == "problems")}, f, ensure_ascii=False, indent=2)
 
 
-def write_outputs(output, result, delimiter=";", per_le=False):
-    """The JSON, the CSV and the Rückfragen of a result, as main writes them; a file of them written before an error
-    is removed again. Returns the paths"""
-    paths = [f"{output}.json", f"{output}.csv"] + (list(per_le_paths(output, result["entities"][1:]).values())
-                                                   if per_le else [f"{output}_rueckfragen.csv"])
+def write_outputs(output, result, delimiter=";", per_le=False, xlsx=False):
+    """The JSON, the CSV, the workbook (xlsx, without the Rückfragen) and the Rückfragen of a result, as main writes
+    them; a file of them written before an error is removed again. Returns the paths"""
+    paths = [f"{output}.json", f"{output}.csv"] + [f"{output}.xlsx"] * xlsx + (
+        list(per_le_paths(output, result["entities"][1:]).values()) if per_le else [f"{output}_rueckfragen.csv"])
     try:
         write_json(paths[0], result, per_le)
         write_csv(paths[1], result, delimiter)
+        if xlsx:
+            result_xlsx.write_result(f"{output}.xlsx", result)
         write_rueckfragen(output, result, delimiter, per_le)
     except BaseException:
         remove_files(paths)
@@ -1403,6 +1453,9 @@ def main(argv=None):
     parser.add_argument("--rueckfragen-per-le", action="store_true",
                         help="write the Rückfragen only per LE, <output>_rueckfragen_<LE>.csv, not the file of all LEs, "
                              "and leave them out of the JSON (and so of the xlsx); recommended")
+    parser.add_argument("--xlsx", action="store_true",
+                        help="also write <output>.xlsx (matrix as counts, bases and shares, data quality, notes; never "
+                             "the Rückfragen), without a template")
     args = parser.parse_args(argv)
 
     rows, failures = load_submissions(args.input)
@@ -1410,7 +1463,7 @@ def main(argv=None):
     result = run(rows, failures, heads, args.start, args.end, args.reference_date, args.min_cell, args.min_medical_days,
                  args.suppress_scope, args.follow_up_months)
 
-    written = write_outputs(args.output, result, args.delimiter, args.rueckfragen_per_le)
+    written = write_outputs(args.output, result, args.delimiter, args.rueckfragen_per_le, args.xlsx)
 
     for note in result["notes"]:
         print(note, file=sys.stderr)

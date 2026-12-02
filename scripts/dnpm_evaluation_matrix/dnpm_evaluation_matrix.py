@@ -23,8 +23,13 @@ submission (submitted up to --cutoff). --from/--until select the cases by the da
 submission, and the submissions of section "Einreichungen" by their own date.
 
 Output (<output> without extension):
-  <output>.json               every value, in total and per LE, notes, and under "time_series" the same
-                              rows per month or quarter (no case keys)
+  <output>.json               every value, in total and per LE, notes, under "time_series" the same
+                              rows per month or quarter, and under "data_quality" the data-quality queries of
+                              ../data_quality_mvh/data_quality_mvh.py for the oncology cases (metadata and
+                              oncology rows of the query sheet); no case keys
+  <output>.xlsx               with --xlsx: the matrix and the data-quality section as workbook (sheets Anzahl,
+                              Basis, Anteil %, Datenqualität, Hinweise), without a template and without openpyxl;
+                              no case keys either
   <output>.csv                long table LE | Abschnitt | Kategorie | Einheit | Wert | Bezug | Basis | Anteil
   <output>_zeitreihe.csv      long table LE | Zeitraum | Abschnitt | Kategorie | Einheit | Wert | Bezug | Basis | Anteil
   <output>_rueckfragen.csv    cases to clarify with their LE (contains case keys of all LEs: only for the KDK);
@@ -37,7 +42,8 @@ The follow-up sections after the network's MTB follow-up SOP (FU_SECTIONS: categ
 
 Example:
   python3 dnpm_evaluation_matrix.py export-datenkranz_2026-11-01_10-00-00.json \\
-    --from 2025-07-01 --until 2026-11-01 --reference-date 2026-11-01 --resolution month --output onko-matrix
+    --from 2025-07-01 --until 2026-11-01 --reference-date 2026-11-01 --resolution month --rueckfragen-per-le \\
+    --xlsx --output onko-matrix
 """
 
 import argparse
@@ -54,6 +60,11 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal
 from types import SimpleNamespace
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data_quality_mvh"))
+
+import data_quality_mvh as dq   # noqa: E402
+import result_xlsx              # noqa: E402
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1624,6 +1635,9 @@ def run_passes(read_rows, read_failures, start, end, reference_date, min_medical
     def in_range(d):
         return d is None or not ((start and d < start) or (end and d >= end))
 
+    # the queries of data_quality_mvh.py (metadata and oncology), fed with the same submissions and episodes
+    quality = dq.Evaluation(start, end, diseases=dq.ONCO)
+
     # pass 1: overview
     expected, order = {}, {}        # case key: number of its submissions, rank of its first submission
     test_facts, unreadable_rows, submitters = [], [], {}
@@ -1633,6 +1647,8 @@ def run_passes(read_rows, read_failures, start, end, reference_date, min_medical
         if not kept(row):
             continue
         kind, submission = row_kind(row)
+        if kind in (TEST_ROW, CASE_ROW):
+            quality.submission(leistungserbringer(row), row.content)
         if kind == UNREADABLE_ROW:
             unreadable_rows.append(SubmissionRow(row.case, row.submitted_at, None, row.site, row.reason))
         elif kind == TEST_ROW:
@@ -1663,6 +1679,7 @@ def run_passes(read_rows, read_failures, start, end, reference_date, min_medical
         """
         rows = sorted(rows, key=submitted_order)     # stable: equal times keep the input order
         case = Case(key, leistungserbringer(rows[0]), rows)
+        quality.episode(case.le, case.submissions)
         with_initial = any(submission_type(s) == "initial" for s in case.submissions)
         problems, e = [], None
         if with_initial:
@@ -1844,6 +1861,9 @@ def run_passes(read_rows, read_failures, start, end, reference_date, min_medical
         "notes": notes,
         "time_series": {"resolution": resolution, "periods": periods,
                         "rows": series_rows},
+        # not suppressed, as the matrix; it counts every episode with a dated initial submission, also a case the
+        # matrix can't read (Rückfrage)
+        "data_quality": quality.section(entities=entities, labels={TOTAL: TOTAL, **labels}),
     }
 
 
@@ -1911,6 +1931,19 @@ def per_le_paths(output, les):
     return paths
 
 
+def write_outputs(output, result, delimiter=";", per_le=False, xlsx=False):
+    """The JSON, the CSVs, the workbook (xlsx) and the Rückfragen of a result, as main writes them; the JSON and the
+    workbook without the Rückfragen (case keys). Returns the paths"""
+    with open(f"{output}.json", "w", encoding="utf-8") as f:
+        json.dump({k: v for k, v in result.items() if k != "problems"}, f, ensure_ascii=False, indent=1)
+    write_csv(f"{output}.csv", result, delimiter)
+    write_series_csv(f"{output}_zeitreihe.csv", result, delimiter)
+    if xlsx:
+        result_xlsx.write_result(f"{output}.xlsx", result)
+    return ([f"{output}.json", f"{output}.csv", f"{output}_zeitreihe.csv"] + [f"{output}.xlsx"] * xlsx
+            + write_rueckfragen(output, result, delimiter, per_le))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("input", help="result JSON of export-datenkranz, or a JSON list of submissions")
@@ -1929,6 +1962,9 @@ def main(argv=None):
     parser.add_argument("--rueckfragen-per-le", action="store_true",
                         help="write the Rückfragen only per LE, <output>_rueckfragen_<LE>.csv, not the file of all LEs "
                              "(recommended: hand each LE only its own cases)")
+    parser.add_argument("--xlsx", action="store_true",
+                        help="also write <output>.xlsx (matrix as counts, bases and shares, data quality, notes; no "
+                             "Rückfragen), without a template")
     args = parser.parse_args(argv)
     if args.start and args.end and args.start >= args.end:
         parser.error("--from must be before --until")
@@ -1939,17 +1975,12 @@ def main(argv=None):
     result = run_file(InputFile(args.input, progress=True), args.start, args.end, args.reference_date,
                       args.min_medical_days, args.resolution, args.cutoff)
 
-    with open(f"{args.output}.json", "w", encoding="utf-8") as f:     # without the case keys of the Rückfragen
-        json.dump({k: v for k, v in result.items() if k != "problems"}, f, ensure_ascii=False, indent=1)
-    write_csv(f"{args.output}.csv", result, args.delimiter)
-    write_series_csv(f"{args.output}_zeitreihe.csv", result, args.delimiter)
-    written = write_rueckfragen(args.output, result, args.delimiter, args.rueckfragen_per_le)
+    written = write_outputs(args.output, result, args.delimiter, args.rueckfragen_per_le, args.xlsx)
 
     for note in result["notes"]:
         print(note, file=sys.stderr)
     print(f"Rückfragen an LEs: siehe {args.output}_rueckfragen*.csv", file=sys.stderr)
-    print(f"Written: {args.output}.json, {args.output}.csv, {args.output}_zeitreihe.csv, " + ", ".join(written),
-          file=sys.stderr)
+    print("Written: " + ", ".join(written), file=sys.stderr)
 
 
 if __name__ == "__main__":

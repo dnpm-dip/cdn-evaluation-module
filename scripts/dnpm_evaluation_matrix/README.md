@@ -10,10 +10,22 @@ Standard library only, Python 3.10 or later (tests pass with 3.9 and 3.15).
 
 ```sh
 python3 dnpm_evaluation_matrix.py export-datenkranz_2026-11-01_10-00-00.json \
-  --from 2025-07-01 --until 2026-11-01 --reference-date 2026-11-01 --resolution month --output onko-matrix
+  --from 2025-07-01 --until 2026-11-01 --reference-date 2026-11-01 --resolution month \
+  --rueckfragen-per-le --xlsx --output onko-matrix
 python3 -m unittest discover -s scripts/dnpm_evaluation_matrix          # tests
 python3 make_synthetic.py --output synthetic-export.json                # synthetic export for dashboards
+python3 make_synthetic.py --output synthetic-export.json --rd-cases 1000   # ... with rare disease cases as well
 ```
+
+`--xlsx` also writes `<output>.xlsx`: the matrix as counts (`Anzahl`), bases (`Basis`) and shares (`Anteil %`), the
+data-quality section (`Datenqualität`) and the notes (`Hinweise`), one column per LE, written with the standard
+library and without a template (`scripts/data_quality_mvh/result_xlsx.py`); like the JSON it has no Rückfragen. The
+time series stays in `<output>_zeitreihe.csv` and the JSON.
+
+The result JSON has under `data_quality` the data-quality queries of the query sheet for the oncology cases
+(metadata and oncology rows; `scripts/data_quality_mvh/data_quality_mvh.py`, see the README of the repository):
+per case in its last state, each line with level, base and share, for the period and the LEs of the matrix, not
+suppressed. It counts every episode with a dated initial submission, also a case the matrix can't read.
 
 Options: `--from`/`--until` (cases by the date of their initial submission, submissions and Rückfragen by
 their own date), `--cutoff` (data as of a date: later submissions are ignored, so a new export doesn't

@@ -101,14 +101,19 @@ else, see below), and lists the cases to clarify with their LE
 follow-ups determine the status of a case, and set the evaluation period in the script instead:
 ```
 python3 scripts/rd_evaluation_matrix/rd_evaluation_matrix.py /out/export-datenkranz_<time>.json \
-  --orphanet en_product7.xml --from 2024-07-01 --until 2026-01-01 --output matrix
-uv run --with openpyxl python scripts/rd_evaluation_matrix/fill_template.py matrix.json \
-  scripts/rd_evaluation_matrix/Auswertmatrix_Template.xlsx --output matrix.xlsx
+  --orphanet en_product7.xml --from 2024-07-01 --until 2026-01-01 --rueckfragen-per-le --xlsx --output matrix
 ```
 This writes `matrix.json`, `matrix.csv` (long table LE | Abschnitt | Kategorie | ... for per-LE
-analyses), `matrix_rueckfragen.csv` (case keys of all LEs: for the KDK only) and `matrix.xlsx` (one
-value column per LE). Recommended: `--rueckfragen-per-le`, which writes only `matrix_rueckfragen_<LE>.csv` per LE
-and leaves the Rückfragen out of the JSON and so of the xlsx, so that each LE gets only its own case keys. For a
+analyses), the Rückfragen and, with `--xlsx`, `matrix.xlsx`: a workbook with one line per row of the matrix and one
+column per LE, sheets `Anzahl` (counts and values), `Basis` (the base of each count), `Anteil %` (shares),
+`Datenqualität` (see below) and `Hinweise` (notes). It is written by the script itself with the standard library
+(`scripts/data_quality_mvh/result_xlsx.py`), needs no template and no openpyxl, has the numbers of the JSON (also a
+suppressed `<5`) and never the Rückfragen. `result_xlsx.py matrix.json` writes it from a result of an earlier run.
+To fill a styled template instead, `scripts/rd_evaluation_matrix/fill_template.py matrix.json <template.xlsx>` remains
+(openpyxl; the template isn't part of the repository).
+Without `--rueckfragen-per-le` the Rückfragen are `matrix_rueckfragen.csv` (case keys of all LEs: for the KDK only).
+Recommended: `--rueckfragen-per-le`, which writes only `matrix_rueckfragen_<LE>.csv` per LE
+and leaves the Rückfragen out of the JSON, so that each LE gets only its own case keys. For a
 total matrix together with matrices per quarter, use `monthly_matrices.py` (below), not separate runs. `--orphanet` is the Orphadata linearisation
 (https://www.orphadata.com/data/xml/en_product7.xml), needed for the disease groups.
 Tests: `python3 -m unittest discover -s scripts/rd_evaluation_matrix`.
@@ -213,19 +218,52 @@ Three things to know when reading the figures:
 The tests run with those of the matrix (`python3 -m unittest discover -s scripts/rd_evaluation_matrix`);
 those of the plots are skipped without matplotlib.
 
-The data quality queries (sheet "Datenqualität_KDK (V2) opt" of
-`docs/Daten Qualitätsabfragen und Statistik.V4sb.xlsx`) are computed from such an export by
-`scripts/data_quality_mvh/data_quality_mvh.py`, also standard library only. It reads the export row by row,
-so it isn't limited by memory, and writes a CSV for Excel: per field of the sheet and value, the
-count over all sites and per Leistungserbringer (submitterId).
+The data quality queries (sheet "Datenqualität_KDK" of `Daten Qualitätsabfragen und Statistik.V4sb_cs30112026.xlsx`,
+the revision of 30.11.2026 with the columns "Ausleitung an BfArM" and "Aggregationsebene") are computed from such an
+export by `scripts/data_quality_mvh/data_quality_mvh.py`, a single file with the standard library only, so that other
+data nodes can use it. It reads the export row by row (twice), so it isn't limited by memory. The row numbers in
+the output are those of that sheet; rows marked there as dropped are left out, except the RD variant fields (rows 29
+to 36). Values and paths are those of the BfArM schema, not the spellings of the sheet.
+- **Unit**: cases, not submissions. An episode with an initial submission is one case, counted once in its last
+  state whatever corrections, additions and follow-ups it has: the latest submission, `molecular` and `plan` of the
+  latest submission that has them, the follow-up entries of all submissions, each once (as the two matrix scripts
+  build their cases). The research consents (rows 11 to 14) are evaluated in the state of the initial submission.
+  Only rows 6 (submission types) and 7 (fields changed by corrections and additions) count submissions.
+- **Period**: `--from`/`--until` select the cases by the date of their earliest initial submission, the submissions of
+  rows 6 and 7 by their own date. `--per-quarter` also writes one file per calendar quarter with data
+  (`<output>_<YYYY>-Q<n>.csv`).
+- **Level and base**: every line names what it counts (column `Ebene`: Fall, Variante, Empfehlung,
+  Follow-up-Eintrag, ...) and its base (column `Bezug`, e.g. "RD-Fälle mit Erstmeldung im Zeitraum", "Varianten",
+  "Therapieempfehlungen", "Follow-up-Einträge"), and has per column group (Gesamt, each LE) the count, the base and
+  the share. Enum fields list all values of the schema, then values not in the schema, then `(fehlt)`. Fill rates
+  of fields within a list (the variant fields, ...) come at both levels: elements with the field, and cases with at
+  least one such element. Complex biomarkers are per case. Counts per unit (variants per case in total and by
+  type, recommendations, prior procedures and follow-ups per case, HPO terms per follow-up, variants per study
+  recommendation, days between the two boards) are distributions: units with at least one, sum, mean, median,
+  quartiles, minimum, maximum, with the number of units as base.
+- **Per LE**: the LE is the site of the export, else the submitterId, as in the matrices. `--per-le` also writes one
+  file per LE (`<output>[_<quarter>]_<LE>.csv`) with the columns of that LE and of all LEs, for feedback to the LE.
+- **No suppression**: only rows by diagnosis code are suppressed in this project, and these queries have no row per
+  diagnosis code. Two lines of row 23 depend on which codes a case has (`noMatchingCodeExists` of the cases without
+  Orpha code, and of those with fewer than three code systems). The script writes them as they are;
+  `rd_evaluation_matrix.py` suppresses them in its result like its own Orphacode rows (an LE's count or base of 1 to
+  `--min-cell` − 1 as `<5`, primary only). The files are for the data nodes and the LE concerned, not for publication.
+- What the Datenkranz can't answer stays as a line "nicht verfügbar" with the reason (consistency of the main
+  diagnosis with the follow-up, correctness of the topography code against the ICD-O-3 catalogue).
 ```
 python3 scripts/data_quality_mvh/data_quality_mvh.py /out/export-datenkranz_<time>.json \
-  --from 2026-01-01 --until 2027-01-01 --output datenqualitaet.csv
+  --from 2026-01-01 --until 2027-01-01 --per-quarter --per-le --output datenqualitaet.csv
 ```
+The same queries are part of the results of the two matrix scripts: `rd_evaluation_matrix.py` adds the metadata and
+RD rows for its cases and `dnpm_evaluation_matrix.py` the metadata and oncology rows (diseaseType oncological and
+hereditary, as its matrix) under `data_quality` of the result JSON, for the same period and LEs as the matrix, by
+calling `data_quality_mvh.py`; the workbook (`--xlsx`) has them as sheet `Datenqualität` and the dashboard as view
+"Datenqualität". The section counts every episode with a dated initial submission, also a case the matrix lists as
+not evaluable in its Rückfragen. It is exact, except the two lines of row 23 named above in the RD result.
 Tests: `python3 -m unittest discover -s scripts/data_quality_mvh`.
 
 The RD and oncology matrices for a whole period together with one matrix per calendar quarter (one evaluation
-per quarter of initial submission, one xlsx each, Q4/2025 = Erstmeldung 2025-10-01 to before 2026-01-01; oncology
+per quarter of initial submission, with `--xlsx` one workbook each, Q4/2025 = Erstmeldung 2025-10-01 to before 2026-01-01; oncology
 also per month with `--matrix dnpm --period month`) come from one run of `scripts/monthly_matrices/monthly_matrices.py` (standard
 library only, on PROD). It parses the export once for RD and oncology and writes `<dir>/rd/rd_<period>.json` and
 `<dir>/dnpm/dnpm_<period>.json` (`<period>` = `YYYY-Qn` or `YYYY-MM`), and the total matrix of exactly these
@@ -241,17 +279,20 @@ there are no empty leading periods; `--from`/`--until` (`YYYY-MM` or `YYYY-Qn`) 
 `--reference-date` is the same for all periods. `--rueckfragen-per-le` (recommended) writes the Rückfragen only per
 LE (`<period>_rueckfragen_<LE>.csv`), no file of all LEs, and leaves them out of the RD JSON; two LEs whose names
 give the same file name are refused. An `--output-dir` with files of an earlier run is refused (`--replace` deletes
-the old `rd_*`/`dnpm_*` files first): an old period's JSON with the Rückfragen of all LEs would otherwise end up in
-the xlsx of `fill_monthly.py` next to the new ones.
-`scripts/monthly_matrices/fill_monthly.py` (openpyxl, outside of PROD) writes an xlsx next to each result (also
-`gesamt`) by `fill_template.py`. For oncology, a template is created from the rows on the first run
-(`<dir>/Auswertmatrix_MTB_Template.xlsx`, or `--dnpm-template`); its sheet "Rückfragen an LE" stays empty,
-since the oncology JSON contains no case keys (see `dnpm_<period>_rueckfragen*.csv`).
+the old `rd_*`/`dnpm_*` files first): an old period's JSON with the Rückfragen of all LEs would otherwise end up
+next to the new ones.
+Every result has the data-quality queries of its use case and period under `data_quality`. With `--xlsx` each result
+is also written as workbook (`rd_<period>.xlsx`, `dnpm_<period>.xlsx`, also `gesamt`; sheets as above, never the
+Rückfragen), in the same run and without a template:
 ```
 python3 scripts/monthly_matrices/monthly_matrices.py /out/export-datenkranz_<time>.json \
-  --orphanet en_product7.xml --reference-date 2026-11-24 --rueckfragen-per-le --output-dir quarterly
-uv run scripts/monthly_matrices/fill_monthly.py quarterly
+  --orphanet en_product7.xml --reference-date 2026-11-24 --rueckfragen-per-le --xlsx --output-dir quarterly
 ```
+`scripts/monthly_matrices/fill_monthly.py` (openpyxl, outside of PROD) is only needed to fill a styled template from
+the results by `fill_template.py` (`uv run scripts/monthly_matrices/fill_monthly.py quarterly`); it writes
+`<kind>_<period>.xlsx` too, so use it instead of `--xlsx`, not in addition. For oncology, a template is created from
+the rows on the first run (`<dir>/Auswertmatrix_MTB_Template.xlsx`, or `--dnpm-template`); its sheet "Rückfragen an
+LE" stays empty, since the oncology JSON contains no case keys (see `dnpm_<period>_rueckfragen*.csv`).
 `--until` is exclusive (the periods starting before it); `--matrix rd|dnpm` restricts to one of them,
 `--matrix dnpm --period month` writes the oncology matrices per month and their total. Tests: `python3 -m unittest discover -s scripts/monthly_matrices`.
 
@@ -275,7 +316,7 @@ The directory must be mounted; create it beforehand (`mkdir scripts`), otherwise
 it owned by root. Files of the same name are
 overwritten, others like results are kept; the copies get the owner of the directory, and
 `VERSION.txt` records the module version they come from. The scripts need Python 3 on the host,
-`fill_template.py` openpyxl and `plot_time_series.py` matplotlib.
+`fill_template.py` openpyxl and `plot_time_series.py` matplotlib; the workbooks of `--xlsx` need neither.
 
 Large submissions are decrypted in memory; for more heap, set `JAVA_OPTS=-Xmx4g` in the container.
 `export` and `export-datenkranz` stream the documents into the output case by case, so only one

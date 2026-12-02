@@ -6,6 +6,7 @@ import random
 import sys
 import tempfile
 import unittest
+import zipfile
 from contextlib import redirect_stderr
 from datetime import date
 from types import SimpleNamespace
@@ -170,6 +171,56 @@ class RunTests(unittest.TestCase):
         results, files = self.run_mm("rd", entries)
         self.assertIn("rd_2025-Q4_rueckfragen.csv", files)
         self.assertTrue(results["rd_2025-Q4"]["problems"])
+
+
+    # every result of the run has the section data_quality of its period and, with --xlsx, its workbook
+
+    def with_initial(self, result, entity="Gesamt"):
+        return next(r for r in result["data_quality"]["rows"] if r["sheet_row"] == 4 and r["item"].startswith("mit Erstmeldung")
+                    )["values"][entity]["value"]
+
+    def test_the_section_of_each_period_and_use_case(self):
+        results = self.run_rd(["2025-11-30", "2025-12-31", "2026-01-01", "2026-03-31", "2026-04-01"], "--min-cell", "1")
+        self.assertEqual({k: self.with_initial(r) for k, r in results.items()},
+                         {"rd_2025-Q4": 2, "rd_2026-Q1": 2, "rd_2026-Q2": 1, "rd_gesamt": 5})
+        for result in results.values():
+            self.assertEqual(self.with_initial(result), result["rows"][0]["values"]["Gesamt"]["value"])
+            self.assertEqual({r["section"] for r in result["data_quality"]["rows"]}, {"Metadaten", "RD Case"})
+        results, _ = self.oncology(3, "--period", "month")
+        self.assertEqual({k: self.with_initial(r) for k, r in results.items()}, {"dnpm_2025-11": 2, "dnpm_2025-12": 1, "dnpm_gesamt": 3})
+        self.assertEqual(self.with_initial(results["dnpm_gesamt"], "LE-B"), 1)
+        self.assertEqual({r["section"] for r in results["dnpm_gesamt"]["data_quality"]["rows"]}, {"Metadaten", "Oncology"})
+
+    def test_workbooks_only_with_xlsx_and_without_rueckfragen(self):
+        entries = [{"case": "secret-case", "submittedAt": "2025-11-03T10:00:00", "site": "LE-A",
+                    "content": rdt.datenkranz("SECRET-TAN", submitted="2025-11-03", gfk1="2025-11-10", plan_date="2025-11-11")}]
+        _, files = self.run_mm("rd", entries)
+        self.assertFalse([f for f in files if f.endswith(".xlsx")])
+        for args in (("--xlsx",), ("--xlsx", "--rueckfragen-per-le")):
+            tmp = tempfile.TemporaryDirectory()
+            self.addCleanup(tmp.cleanup)
+            path = os.path.join(tmp.name, "export.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(entries + [{"case": "secret-case-2", "submittedAt": "2025-11-03T10:00:00", "site": "LE-A",
+                                      "content": dnt.datenkranz("SECRET-TAN-2", submitted="2025-11-03", mtb="2026-04-01")}], f)
+            out = os.path.join(tmp.name, "out")
+            with redirect_stderr(StringIO()):
+                mm.main([path, "--reference-date", "2026-11-01", "--output-dir", out, *args])
+            for kind in ("rd", "dnpm"):
+                books = sorted(f for f in os.listdir(os.path.join(out, kind)) if f.endswith(".xlsx"))
+                self.assertEqual(books, [f"{kind}_2025-Q4.xlsx", f"{kind}_gesamt.xlsx"])
+                for book in books:
+                    with zipfile.ZipFile(os.path.join(out, kind, book)) as z:
+                        xml = "".join(z.read(n).decode("utf-8") for n in z.namelist())
+                    self.assertNotIn("secret-case", xml)
+                    self.assertNotIn("SECRET-TAN", xml)
+                    self.assertIn('<sheet name="Datenqualität"', xml)
+            # a rerun into the same directory needs --replace, which also removes the workbooks
+            with redirect_stderr(StringIO()), self.assertRaises(SystemExit):
+                mm.main([path, "--reference-date", "2026-11-01", "--output-dir", out])
+            with redirect_stderr(StringIO()):
+                mm.main([path, "--reference-date", "2026-11-01", "--output-dir", out, "--replace"])
+            self.assertFalse([f for f in os.listdir(os.path.join(out, "rd")) if f.endswith(".xlsx")])
 
 
 def spread(rows, seed):

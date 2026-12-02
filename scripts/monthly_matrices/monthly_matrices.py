@@ -16,13 +16,18 @@ totals, the total minus the other periods).
 Oncology: not suppressed (decision of the data holders), every value exact; the total matrix has the time
 series by the same periods.
 
-Standard library only, so it runs where the export is (PRO); the xlsx are written from the results
-by fill_monthly.py next to this script, outside of PRO (needs openpyxl).
+Standard library only, so it runs where the export is (PRO). With --xlsx every result is also written as
+workbook (<kind>_<period>.xlsx: matrix as counts, bases and shares, the data-quality section, notes; never the
+Rückfragen), by the scripts themselves and without a template. fill_monthly.py next to this script remains for
+filling a styled template from the results (needs openpyxl, outside of PRO).
+
+Every result carries the data-quality queries of data_quality_mvh.py for its use case and period under
+"data_quality" (the scripts add it; not suppressed, it has no rows by diagnosis code).
 
 The export is parsed once for RD and oncology and written as the respective script writes it (<period> = YYYY-Qn or YYYY-MM, the
 total matrix as <period> = gesamt):
-  <output-dir>/rd/rd_<period>.json, .csv, _rueckfragen.csv
-  <output-dir>/dnpm/dnpm_<period>.json, .csv, _zeitreihe.csv, _rueckfragen.csv
+  <output-dir>/rd/rd_<period>.json, .csv, _rueckfragen.csv, with --xlsx .xlsx
+  <output-dir>/dnpm/dnpm_<period>.json, .csv, _zeitreihe.csv, _rueckfragen.csv, with --xlsx .xlsx
 with --rueckfragen-per-le (recommended) instead of _rueckfragen.csv one _rueckfragen_<LE>.csv per LE, and the RD
 JSON (so the xlsx) without the Rückfragen. RD: small counts are suppressed only in the rows derived from the
 diagnosis codes (rd.CODE_SECTIONS: Orphacode, the disease groups, "Diagnose ohne Erkrankungsgruppe"), every other
@@ -32,10 +37,10 @@ The Rückfragen contain case keys: only for the respective LEs. The RD JSON cont
 
 Examples (all quarters of the export and their total; oncology per month July 2025 to October 2026):
   python3 monthly_matrices.py export-datenkranz_2026-11-01_10-00-00.json \\
-    --orphanet en_product7.xml --reference-date 2026-11-01 --rueckfragen-per-le --output-dir quarterly
+    --orphanet en_product7.xml --reference-date 2026-11-01 --rueckfragen-per-le --xlsx --output-dir quarterly
   python3 monthly_matrices.py export-datenkranz_2026-11-01_10-00-00.json --matrix dnpm --period month \\
     --from 2025-07 --until 2026-11 --reference-date 2026-11-01 --output-dir monthly
-  uv run fill_monthly.py quarterly
+  uv run fill_monthly.py quarterly      # only for a styled template instead of --xlsx
 """
 
 import argparse
@@ -171,7 +176,7 @@ def write_rd(results, args):
     try:
         for name, result in results:
             output = os.path.join(out_dir, f"{RD}_{name}")
-            written += rd.write_outputs(output, result, args.delimiter, args.rueckfragen_per_le)
+            written += rd.write_outputs(output, result, args.delimiter, args.rueckfragen_per_le, args.xlsx)
             print(f"RD   {name}: {output}.json ({cases(result)} Fälle)", file=sys.stderr)
     except BaseException:
         rd.remove_files(written)
@@ -194,12 +199,8 @@ def run_dnpm(source, args):
     for name, (start, end) in [(TOTAL_LABEL, (ranges[0][0], ranges[-1][1]))] + [(label(s, args.period), (s, e)) for s, e in ranges]:
         output = os.path.join(out_dir, f"{DNPM}_{name}")
         result = dnpm.run(rows, failures, start, end, reference_date, args.min_medical_days, resolution, args.cutoff)
-        # as dnpm_evaluation_matrix.main writes it
-        with open(f"{output}.json", "w", encoding="utf-8") as f:     # without the case keys of the Rückfragen
-            json.dump({k: v for k, v in result.items() if k != "problems"}, f, ensure_ascii=False, indent=1)
-        dnpm.write_csv(f"{output}.csv", result, args.delimiter)
-        dnpm.write_series_csv(f"{output}_zeitreihe.csv", result, args.delimiter)
-        dnpm.write_rueckfragen(output, result, args.delimiter, args.rueckfragen_per_le)
+        # as dnpm_evaluation_matrix.main writes it: the JSON and the workbook without the case keys of the Rückfragen
+        dnpm.write_outputs(output, result, args.delimiter, args.rueckfragen_per_le, args.xlsx)
         print(f"DNPM {name}: {output}.json ({cases(result)} Fälle)", file=sys.stderr)
     return len(periods_)
 
@@ -242,6 +243,9 @@ def main(argv=None):
     parser.add_argument("--rueckfragen-per-le", action="store_true",
                         help="the Rückfragen only per LE (<period>_rueckfragen_<LE>.csv), no file of all LEs, and none in "
                              "the RD JSON; recommended")
+    parser.add_argument("--xlsx", action="store_true",
+                        help="also one workbook per result (<kind>_<period>.xlsx: matrix as counts, bases and shares, data "
+                             "quality, notes; never the Rückfragen), without a template")
     parser.add_argument("--output-dir", default="monthly", help="default: %(default)s")
     parser.add_argument("--replace", action="store_true",
                         help="delete the rd_*/dnpm_* files of an earlier run in --output-dir first (else refused)")
@@ -269,8 +273,8 @@ def main(argv=None):
     if args.matrix in (DNPM, "both"):
         written.append(f"oncology {run_dnpm(dnpm_source, args)}")
     unit = "quarters" if args.period == QUARTER else "months"
-    print(f"Written: {', '.join(written)} {unit} and their total ({TOTAL_LABEL}) into {args.output_dir}; xlsx with "
-          "fill_monthly.py", file=sys.stderr)
+    print(f"Written: {', '.join(written)} {unit} and their total ({TOTAL_LABEL}) into {args.output_dir}"
+          + ("" if args.xlsx else "; workbooks with --xlsx"), file=sys.stderr)
 
 
 if __name__ == "__main__":

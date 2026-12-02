@@ -547,7 +547,7 @@ def is_code_line(line):
     return rdm.is_code_row(SimpleNamespace(section=line.block, item=line.item))
 
 
-def run(rows, failures, start, end, reference_date, min_cell=5, resolution=MONTH, due_days=None,
+def run(rows, failures, start, end, reference_date, min_cell=0, resolution=MONTH, due_days=None,
         suppress_scope=rdm.SUPPRESS_CODES):
     """
     The time series of the submissions (rdm.SubmissionRow) and the failures of the export, given
@@ -695,7 +695,7 @@ def run(rows, failures, start, end, reference_date, min_cell=5, resolution=MONTH
           f"sind exakt angegeben, auch unter {min_cell}, auch '{B_STATUS}' und '{B_RATE}': sie zeigen, ob ein Fall "
           "eine Diagnose hat, nicht welche. Die Tabelle ist für die Datenknoten und den jeweiligen LE bestimmt.")
          if min_cell > 1 else
-         "Keine Zellen unterdrückt (--min-cell 1): nur für den internen Gebrauch der Datenknoten."),
+         "Keine Zellen unterdrückt (Voreinstellung --min-cell 0): alle Zahlen exakt, auch unter 5. Nur für die Datenknoten und den jeweiligen LE bestimmt."),
         "Broad Consent bewertet zum Datum der letzten Einreichung. Übermittelt: mindestens ein Eintrag in "
         "metaData.researchConsents mit FHIR-Consent (scope). Nicht gültig, weil abgelaufen oder Zeitraum nicht "
         "erfüllt: mit gültigen Zeiträumen der Provisionen wäre der Consent gültig; abgelehnt: auch dann nicht, die "
@@ -790,8 +790,9 @@ def main(argv=None):
     parser.add_argument("--reference-date", type=date.fromisoformat, default=date.today(),
                         help="date the follow-ups are due at, see --follow-up-due-days; best the date of the export "
                              "(default: today)")
-    parser.add_argument("--min-cell", type=int, default=5,
-                        help="counts below are suppressed, 1 disables (default: %(default)s)")
+    parser.add_argument("--min-cell", type=int, default=0,
+                        help="RD: suppress an LE's counts of 1 to N - 1 in the rows derived from the diagnosis codes, from N = 2 on; "
+                             "default 0: nothing suppressed, every count exact (decision of the data holders, 02.12.2026)")
     parser.add_argument("--suppress-scope", type=rdm.scope_argument, choices=rdm.SUPPRESS_SCOPES, default=rdm.SUPPRESS_CODES,
                         help="suppress small counts only in the lines derived from the diagnosis codes (rdm.CODE_SECTIONS; "
                              "the time series has none, so all numbers are exact), or in all blocks (default: %(default)s)")

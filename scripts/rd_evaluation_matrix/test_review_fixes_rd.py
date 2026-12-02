@@ -42,6 +42,13 @@ def quiet(function, *args):
         return function(*args)
 
 
+def hidden_cells(result):
+    """The cells of a result (matrix and data quality) with a suppressed value or base ("<N")"""
+    rows = result["rows"] + (result.get("data_quality") or {}).get("rows", [])
+    return [(r["key"], e) for r in rows for e, v in (r.get("values") or {}).items()
+            if any(isinstance(v.get(k), str) and v[k].startswith("<") for k in ("value", "base"))]
+
+
 CASES = ("Fälle", "Fallzahl gesamt (Episoden mit Erstmeldung)")
 
 
@@ -235,6 +242,53 @@ class CountingTests(unittest.TestCase):
                 json.dump(data, f)
             with self.assertRaises(ValueError):
                 ts.load_failures(path)
+
+
+class DecisionTests(unittest.TestCase):
+    """The decisions of the data holders of 02.12.2026"""
+
+    def test_by_default_nothing_is_suppressed(self):
+        rows = [row("a", datenkranz("A", orpha=None), site="LE-A")] + [row(f"b{i}", datenkranz(f"B{i}"), site="LE-B") for i in range(6)]
+        with tempfile.TemporaryDirectory() as tmp:
+            source, out = os.path.join(tmp, "in.json"), os.path.join(tmp, "out")
+            with open(source, "w", encoding="utf-8") as f:
+                json.dump([{"case": r.case, "site": r.site, "submittedAt": r.submitted_at, "content": r.content} for r in rows], f)
+            quiet(rdm.main, [source, "--output", out, "--xlsx"])
+            with open(out + ".json", encoding="utf-8") as f:
+                result = json.load(f)
+            self.assertEqual((result["min_cell"], result["suppressed"]), (0, {"cells": 0, "complementary": 0}))
+            self.assertEqual(hidden_cells(result), [])
+            self.assertFalse([c for c in cells(out + ".csv") if c.startswith("<")])
+            self.assertEqual(get(result, "Orphacode", "Erkr. ohne Orphacode (keine Orphanet-Kodierung)", "LE-A"), 1)
+            quiet(rdm.main, [source, "--output", out + "5", "--min-cell", "5"])
+            with open(out + "5.json", encoding="utf-8") as f:
+                self.assertEqual(get(json.load(f), "Orphacode", "Erkr. ohne Orphacode (keine Orphanet-Kodierung)", "LE-A"), "<5")
+            series = os.path.join(tmp, "ts")
+            quiet(ts.main, [source, "--output", series])
+            with open(series + ".json", encoding="utf-8") as f:
+                self.assertEqual(json.load(f)["min_cell"], 0)
+
+    def test_a_corrected_follow_up_counts_once(self):
+        living = {"followUpDate": "2025-08-01", "vitalStatus": "living", "diagnosisEstablished": True}
+        rows = [row("a", datenkranz("A1", follow_up=living), "2025-03-01T10:00:00"),
+                row("a", datenkranz("A2", type_="correction", submitted="2025-09-01", follow_up=dict(living, vitalStatus="deceased")),
+                    "2025-09-01T10:00:00"),
+                row("a", datenkranz("A3", type_="followup", submitted="2025-10-01", follow_up=dict(living, followUpDate="2025-09-20")),
+                    "2025-10-01T10:00:00")]
+        result = evaluate(rows)[0]
+        self.assertEqual(get(result, rdm.FU_FIELDS_SECTION, "Follow-up-Einträge gesamt"), 2)      # two dates
+        self.assertEqual(get(result, rdm.FU_FIELDS_SECTION, "deathDate, von Einträgen mit vitalStatus deceased", field="base"), 1)
+
+    def test_an_omitted_molecular_is_unchanged(self):
+        molecular = {"smallVariants": [{"zygosity": "heterozygous"}]}
+        rows = [row("a", datenkranz("A1", molecular=molecular), "2025-03-01T10:00:00"),
+                row("a", datenkranz("A2", type_="correction", submitted="2025-03-05"), "2025-03-05T10:00:00")]
+        result = evaluate(rows)[0]
+        self.assertEqual(get(result, "Füllgrad optionaler Felder (Varianten der letzten Einreichung)", "Varianten gesamt"), 1)
+        # the recommendations of an omitted plan stay too (the matrix counts those of all submissions)
+        rows = [row("b", datenkranz("B1", plan={"carePlanRd": {"studyRecommended": True}}), "2025-03-01T10:00:00"),
+                row("b", datenkranz("B2", type_="correction", submitted="2025-03-05", plan_date=None), "2025-03-05T10:00:00")]
+        self.assertEqual(get(evaluate(rows)[0], "Weiterempfehlungen", "1) Klinische Studie"), 1)
 
 
 if __name__ == "__main__":

@@ -154,5 +154,28 @@ class CountingTests(unittest.TestCase):
                 dm.load_submissions(write_export(tmp, data))
 
 
+class DecisionTests(unittest.TestCase):
+    """The decisions of the data holders of 02.12.2026"""
+
+    def test_a_corrected_follow_up_counts_once(self):
+        from test_dnpm_evaluation_matrix import follow_up
+        rows = [row("a", datenkranz("A1", follow_ups=[follow_up("2025-08-01")])),
+                row("a", datenkranz("A2", type_="correction", submitted="2025-09-01",
+                                    follow_ups=[follow_up("2025-08-01", vital="deceased", death="2025-07-30")])),
+                row("a", datenkranz("A3", type_="followup", submitted="2025-10-01", follow_ups=[follow_up("2025-09-20")]))]
+        built, *_ = dm.build_cases(rows)
+        e = dm.evaluate_case(built[0], REFERENCE, 14)
+        self.assertEqual(sorted(f["followUpDate"] for f in e.fu_entries), ["2025-08-01", "2025-09-20"])
+        self.assertEqual([f["vitalStatus"] for f in e.fu_entries if f["followUpDate"] == "2025-08-01"], ["deceased"])
+
+    def test_an_omitted_molecular_or_plan_is_unchanged(self):
+        molecular = {"smallVariants": [{"identifier": "v1"}]}
+        rows = [row("a", datenkranz("A1", molecular=molecular, therapies=[{"identifier": "t1"}])),
+                row("a", datenkranz("A2", type_="correction", submitted="2025-03-05", mtb=None))]
+        built, *_ = dm.build_cases(rows)
+        e = dm.evaluate_case(built[0], REFERENCE, 14)
+        self.assertEqual((e.has_molecular, len(e.small), e.has_plan, len(e.therapies)), (True, 1, True, 1))
+
+
 if __name__ == "__main__":
     unittest.main()

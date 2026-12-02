@@ -9,9 +9,9 @@ submission (Erstmeldung; --from/--until of the scripts set to the period, Q4/202
 the last one that of the latest initial submission (or the one before --until): no empty leading periods. The
 total matrix ("gesamt") covers exactly these periods, from the first day of the first one to the end of the last.
 
-RD: each file (the total and every period) is suppressed on its own, primary only: an LE's count of 1 to
---min-cell - 1 in the rows derived from the diagnosis codes is "<5", nothing else (decision of the data holders,
-27.11.2026). There is no complementary suppression: a suppressed count can follow from shown sums (Gesamt, the group
+RD: by default nothing is suppressed, every count is exact (--min-cell 0, decision of the data holders, 02.12.2026).
+With --min-cell N (N >= 2) each file (the total and every period) is suppressed on its own, primary only: an LE's
+count of 1 to N - 1 in the rows derived from the diagnosis codes is "<N", nothing else (27.11.2026). There is no complementary suppression: a suppressed count can follow from shown sums (Gesamt, the group
 totals, the total minus the other periods).
 Oncology: not suppressed (decision of the data holders), every value exact; the total matrix has the time
 series by the same periods.
@@ -28,7 +28,7 @@ The export is parsed once for RD and oncology and written as the respective scri
 total matrix as <period> = gesamt):
   <output-dir>/rd/rd_<period>.json, .csv, with --xlsx .xlsx
   <output-dir>/dnpm/dnpm_<period>.json, .csv, _zeitreihe.csv, with --xlsx .xlsx
-RD: small counts are suppressed only in the rows derived from the diagnosis codes (rd.CODE_SECTIONS: Orphacode, the
+RD with --min-cell N: small counts are suppressed only in the rows derived from the diagnosis codes (rd.CODE_SECTIONS: Orphacode, the
 disease groups, "Diagnose ohne Erkrankungsgruppe"), every other number exact, also Gesamt and the diagnosis status.
 By default no file contains a case key, TAN, episode or patient id: the plausibility checks are counts per LE
 (section "Plausibilitätsprüfungen (Anzahl Fälle)"), no case list is written. Sites clarify their individual cases in
@@ -250,8 +250,9 @@ def main(argv=None):
                              "date of the export (default: RD today, oncology --cutoff, else today)")
     parser.add_argument("--cutoff", type=date.fromisoformat,
                         help="oncology: data as of this date, later submissions are ignored")
-    parser.add_argument("--min-cell", type=int, default=5,
-                        help="RD: counts below are suppressed, 1 disables (default: %(default)s; oncology: not suppressed)")
+    parser.add_argument("--min-cell", type=int, default=0,
+                        help="RD: suppress an LE's counts of 1 to N - 1 in the rows derived from the diagnosis codes, from N = 2 on; "
+                             "default 0: nothing suppressed, every count exact (decision of the data holders, 02.12.2026); oncology: never suppressed")
     parser.add_argument("--suppress-scope", type=rd.scope_argument, choices=rd.SUPPRESS_SCOPES, default=rd.SUPPRESS_CODES,
                         help="RD: small counts are suppressed only in the rows derived from the diagnosis codes (the only "
                              "scope; default: %(default)s)")

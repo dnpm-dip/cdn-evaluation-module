@@ -947,7 +947,7 @@ class XlsxTests(unittest.TestCase):
             self.assertEqual("has no effect any more" in self.err.getvalue(), "--rueckfragen-per-le" in args)
 
     def test_the_workbook_has_the_numbers_of_the_json(self):
-        result, xml, _ = self.main("--xlsx", "--rueckfragen-per-le")
+        result, xml, _ = self.main("--xlsx", "--rueckfragen-per-le", "--min-cell", "5")       # suppression only with --min-cell (02.12.2026)
         self.assertEqual(get(result, "Orphacode", "Erkr. ohne Orphacode (keine Orphanet-Kodierung)", "LE-A"), "<5")
         self.assertIn(">&lt;5</t>", xml)                                         # suppressed in the workbook too
         self.assertEqual(quality(result, 4, dq.WITH_INITIAL, "LE-A"), (3, 3, 100.0))

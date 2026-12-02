@@ -26,10 +26,11 @@ Only with --export-case-ids-with-issues (off by default, a deliberate opt-in):
                          PROBLEMS_SECTION) | LE | Fall (case key) | Einreichung (tanC) | Detail; one file per LE and none
                          of all LEs, each for that LE only, never passed on to anyone else. The JSON, CSV and xlsx stay
                          the same, without identifiers.
-Only the rows derived from the diagnosis codes, which tell which disease a case has (CODE_SECTIONS, CODE_ITEMS:
-Orphacode, the disease groups with their status rows, "Diagnose ohne Erkrankungsgruppe"), are suppressed: there an
-LE's count of 1 to --min-cell - 1 (default 5, 1 disables) is shown as "<5", in all outputs
-(primary suppression only, decision of the data holders of 27.11.2026). There is no complementary suppression: a
+By default nothing is suppressed, every count is exact (--min-cell 0, decision of the data holders of 02.12.2026). With
+--min-cell N (N >= 2) only the rows derived from the diagnosis codes, which tell which disease a case has (CODE_SECTIONS,
+CODE_ITEMS: Orphacode, the disease groups with their status rows, "Diagnose ohne Erkrankungsgruppe"), are suppressed:
+there an LE's count of 1 to N - 1 is shown as "<N", in all outputs (primary suppression only, decision of the data
+holders of 27.11.2026). There is no complementary suppression: a
 suppressed count can follow from shown sums (Gesamt, the group totals, the other quarters). Gesamt and every other
 count, share and duration are exact, also the diagnosis status and rates. The section "data_quality" has no rows
 derived from the diagnosis codes and isn't suppressed.
@@ -703,6 +704,12 @@ def readable(s):
         return None
 
 
+def follow_up_event(entry):
+    """The identity of a follow-up event within its episode: its followUpDate; without one, the whole entry"""
+    date_ = entry.get("followUpDate")
+    return ("date", date_) if isinstance(date_, str) and date_ else ("entry", json.dumps(entry, sort_keys=True))
+
+
 def follow_up_state(gfk2, fu_dates, deceased, reference_date, months=FU_MONTHS):
     """The follow-up state of a case with GFK2 at the reference date (FU_STATES)"""
     if deceased:
@@ -826,8 +833,10 @@ def evaluate_case(case, reference_date, min_medical_days, follow_up_months=FU_MO
             follow_up.get("deathDate") is not None if follow_up and follow_up.get("vitalStatus") == "deceased" else None
         ),
     }
-    # the follow-ups of all submissions (a node may send only the latest one with each), each once
-    fu_entries = list({json.dumps(f, sort_keys=True): f for s in case.submissions
+    # the follow-ups of all submissions (a node may send only the latest one with each), each event once: an event is its
+    # followUpDate within the episode, a later submission's version (a correction) replaces an earlier one (decision of
+    # the data holders, 02.12.2026); an entry without followUpDate is an event of its own
+    fu_entries = list({follow_up_event(f): f for s in case.submissions
                        for f in ((s.get("followUp") or {}).get("followUpRds") or []) if isinstance(f, dict)}.values())
     fu_dates = sorted({d for d in (readable(f.get("followUpDate")) for f in fu_entries) if d})
     gfk2 = min(d for d, _ in later) if later else None
@@ -835,7 +844,9 @@ def evaluate_case(case, reference_date, min_medical_days, follow_up_months=FU_MO
     # matrix: a death reported after the reference date doesn't change the state then
     deceased = any(f.get("vitalStatus") == "deceased" and (readable(f.get("followUpDate")) or date.min) <= reference_date
                    and (readable(f.get("deathDate")) or date.min) <= reference_date for f in fu_entries)
-    molecular = latest.get("molecular") or {}
+    # molecular of the latest submission that has it: a later submission without molecular (also a correction) leaves it
+    # unchanged (decision of the data holders, 02.12.2026), as in data_quality_mvh.py and the oncology matrix
+    molecular = next((s["molecular"] for s in reversed(case.submissions) if isinstance(s.get("molecular"), dict)), {})
     variants = [
         {name: v.get(name) not in (None, "", []) for name, _ in VARIANT_FIELDS}
         for kind in VARIANT_LISTS for v in molecular.get(kind) or []
@@ -1174,7 +1185,7 @@ def suppressed(row, min_cell, hide_value=None, hide_base=None):
 def suppression_note(min_cell, n):
     """The note on the suppressed cells (sheet Hinweise)"""
     if min_cell <= 1:
-        return "Keine Zellen unterdrückt (--min-cell 1)."
+        return "Keine Zellen unterdrückt (Voreinstellung --min-cell 0): alle Zahlen exakt, auch unter 5."
     return (f"Unterdrückt sind nur Fallzahlen von 1 bis {min_cell - 1} (<{min_cell}) in den Diagnosezeilen (Erkrankungsgruppen "
             "mit Status, Diagnose ohne Erkrankungsgruppe, Orphacode) der LEs; keine Sekundärunterdrückung, einzelne Werte "
             "können sich aus Summen ergeben (Gesamt, die Summen der Gruppen, die übrigen Zeiträume). Gesamt und alle "
@@ -1186,7 +1197,7 @@ def suppression_note(min_cell, n):
 # Main
 # ---------------------------------------------------------------------------------------------
 
-def run(rows, failures, heads, start, end, reference_date, min_cell=5, min_medical_days=14,
+def run(rows, failures, heads, start, end, reference_date, min_cell=0, min_medical_days=14,
         suppress_scope=SUPPRESS_CODES, follow_up_months=FU_MONTHS, issues=None):
     """The matrix of the cases with initial submission in [start, end) (None: open), suppressed (primary only).
     issues, a list: receives the cases with issues ({le, problem, case, tan, detail}), never part of the result"""
@@ -1234,20 +1245,20 @@ def quality_section(quality, entities, labels, min_cell):
             hidden += len(small)
     section["suppressed"] = hidden
     section["notes"] = [n for n in section["notes"] if n != dq.NOT_SUPPRESSED] + [
-        "Keine Zellen unterdrückt (--min-cell 1)." if min_cell <= 1 else
+        "Keine Zellen unterdrückt (Voreinstellung --min-cell 0): alle Zahlen exakt, auch unter 5." if min_cell <= 1 else
         f"Unterdrückt wie die Diagnosezeilen der Matrix, nur primär: in den Zeilen, die von den Diagnosecodes abhängen "
         f"(Zeile 23 ohne Orpha-Code und mit weniger als drei Codesystemen), Fallzahl und Basis eines LE von 1 bis "
         f"{min_cell - 1} (<{min_cell}), {hidden} Zellen. Alle anderen Zeilen und Gesamt sind exakt.",
         "Abweichungen von der Matrix: der Abschnitt zählt jede Episode mit datierter Erstmeldung, auch Fälle, die die Matrix "
         "als nicht auswertbar zählt; seine Fallzahl kann daher über der der Matrix liegen. Varianten und Empfehlungen "
         "stammen hier aus der letzten Einreichung, die molecular bzw. einen Plan mit Inhalt enthält; die Matrix wertet die "
-        "Varianten der letzten Einreichung und die Empfehlungen aller Einreichungen aus. Die Spalten sind die LE der "
+        "Varianten der letzten Einreichung mit molecular und die Empfehlungen aller Einreichungen aus. Die Spalten sind die LE der "
         "Matrix (LE mit Fall oder Plausibilitätsprüfung im Zeitraum): Einreichungen (Zeilen 6 und 7) eines LE, der im Zeitraum nur "
         "Korrekturen, Folgemeldungen oder Tests hat, stehen nur in Gesamt."]
     return section
 
 
-def run_joint(rows, failures, heads, periods, reference_date, min_cell=5, min_medical_days=14,
+def run_joint(rows, failures, heads, periods, reference_date, min_cell=0, min_medical_days=14,
               suppress_scope=SUPPRESS_CODES, follow_up_months=FU_MONTHS, start=None, end=None, issues=None):
     """The total matrix over [start, end) and one matrix per period (start, end) of periods, each suppressed on its
     own (primary only). Returns (total result, [result per period]); issues, a list: receives the list of the cases
@@ -1541,8 +1552,9 @@ def main(argv=None):
     parser.add_argument("--until", dest="end", type=date.fromisoformat, help="initial submitted before (YYYY-MM-DD)")
     parser.add_argument("--reference-date", type=date.fromisoformat, default=date.today(),
                         help="date the research consents are additionally evaluated at (default: today)")
-    parser.add_argument("--min-cell", type=int, default=5,
-                        help="counts below are suppressed, 1 disables (default: %(default)s)")
+    parser.add_argument("--min-cell", type=int, default=0,
+                        help="RD: suppress an LE's counts of 1 to N - 1 in the rows derived from the diagnosis codes, from N = 2 on; "
+                             "default 0: nothing suppressed, every count exact (decision of the data holders, 02.12.2026)")
     parser.add_argument("--suppress-scope", type=scope_argument, choices=SUPPRESS_SCOPES, default=SUPPRESS_CODES,
                         help="small counts are suppressed only in the rows derived from the diagnosis codes "
                              "(CODE_SECTIONS), all other numbers exact (the only scope; default: %(default)s)")

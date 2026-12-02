@@ -90,5 +90,34 @@ class CountingTests(Base):
             self.build("--mode", "datenkranz", self.write("export.json", subs))
 
 
+class DecisionTests(Base):
+    """--min-cell 0 by default (decision of the data holders, 02.12.2026)"""
+
+    def test_by_default_nothing_is_suppressed(self):
+        html, db = self.build("--mode", "datenkranz", self.write("export.json", submissions(n_a=40, n_b=3)))
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM wert_stand WHERE unterdrueckt = 1 OR wert_text LIKE '<%'").fetchone()[0], 0)
+        self.assertFalse(bd_page(html)["aktiv"])
+        exact = matrix(complementary=0)
+        for r in exact["rows"]:
+            for v in r["values"].values():
+                if isinstance(v["value"], str):
+                    v["value"] = 2
+        exact.update(min_cell=0, suppressed={"cells": 0, "complementary": 0})
+        html, db = self.build("--mode", "rd", self.write("rd.json", exact))
+        self.assertFalse(bd_page(html)["aktiv"])
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM wert_stand WHERE unterdrueckt = 1").fetchone()[0], 0)
+        # a file that says it is not suppressed but has "<5" is refused; an older one with "<5" is read as before
+        broken = dict(exact, rows=matrix()["rows"])
+        with self.assertRaises(SystemExit):
+            self.build("--mode", "rd", self.write("broken.json", broken))
+        html, _ = self.build("--mode", "rd", self.write("old.json", matrix()))
+        self.assertTrue(bd_page(html)["aktiv"])
+
+
+def bd_page(html):
+    from test_build_dashboard import page_values
+    return page_values(html)["unterdrueckung"]
+
+
 if __name__ == "__main__":
     unittest.main()

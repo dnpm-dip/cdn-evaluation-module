@@ -49,5 +49,25 @@ class CommandLineTests(unittest.TestCase):
                     self.assertIs(flags.get("allow_abbrev"), False, os.path.basename(path))
 
 
+class DecisionTests(unittest.TestCase):
+
+    def test_by_default_nothing_is_suppressed(self):
+        entries = [{"case": f"{le}{i}", "site": le, "submittedAt": "2026-02-05T10:00:00",
+                    "content": rdt.datenkranz(f"{le}{i}", submitted="2026-02-05", orpha=None if le == "LE-A" else "ORPHA:558")}
+                   for le, n in (("LE-A", 1), ("LE-B", 6)) for i in range(n)]
+        with tempfile.TemporaryDirectory() as tmp:
+            path, out = write_export(tmp, entries), os.path.join(tmp, "out")
+            with redirect_stderr(StringIO()):
+                mm.main([path, "--matrix", "rd", "--reference-date", "2026-12-31", "--output-dir", out])
+            for name in os.listdir(os.path.join(out, "rd")):
+                if name.endswith(".json"):
+                    with open(os.path.join(out, "rd", name), encoding="utf-8") as f:
+                        result = json.load(f)
+                    self.assertEqual(result["min_cell"], 0)
+                    rows = result["rows"] + result["data_quality"]["rows"]
+                    self.assertFalse([1 for r in rows for v in (r["values"] or {}).values()
+                                      if any(str(v.get(k)).startswith("<") for k in ("value", "base"))], name)
+
+
 if __name__ == "__main__":
     unittest.main()

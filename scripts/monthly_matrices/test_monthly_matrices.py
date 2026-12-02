@@ -374,7 +374,7 @@ class WriteTests(unittest.TestCase):
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(entries, f)
             with redirect_stderr(StringIO()):
-                mm.main([path, "--reference-date", "2026-12-31", "--output-dir", out, "--rueckfragen-per-le"])
+                mm.main([path, "--reference-date", "2026-12-31", "--output-dir", out, "--rueckfragen-per-le", "--min-cell", "5"])
             names = sorted(os.listdir(os.path.join(out, "rd")))
             self.assertEqual([n for n in names if n.endswith(".json")],
                              ["rd_2026-Q1.json", "rd_2026-Q2.json", "rd_2026-Q3.json", "rd_2026-Q4.json", "rd_gesamt.json"])

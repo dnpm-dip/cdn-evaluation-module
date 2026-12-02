@@ -310,7 +310,7 @@ class OncologyNotSuppressedTests(Base):
 
     def test_datenkranz_mtb_exact_rd_suppressed(self):
         p = self.write("export.json", submissions() + submissions(disease="oncological"))
-        html, db = self.build("--mode", "datenkranz", p)
+        html, db = self.build("--mode", "datenkranz", "--min-cell", "5", p)
         self.assertEqual([r[0] for r in db.execute("SELECT kurz FROM zeitraum ORDER BY reihenfolge")], ["MTB", "RD"])     # no "Alle"
         cases = lambda zr: db.execute("SELECT le, wert_text FROM wert_stand w JOIN kennzahl k USING (zeile) JOIN zeitraum z USING (zeitraum) "
                                       "WHERE z.kurz = ? AND k.kategorie LIKE 'Fallzahl%' ORDER BY le", [zr]).fetchall()
@@ -331,9 +331,10 @@ class OncologyNotSuppressedTests(Base):
 
 
 class DatenkranzModeTests(Base):
+    # the tests of the suppression pass --min-cell 5: by default nothing is suppressed (decision of 02.12.2026)
     def test_no_identifiers_and_suppression(self):
         p = self.write("export.json", submissions())
-        html, db = self.build("--mode", "datenkranz", p)
+        html, db = self.build("--mode", "datenkranz", "--min-cell", "5", p)
         text = " ".join(str(x) for (t,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'") for row in db.execute(f"SELECT * FROM {t}") for x in row)
         for secret in ("TAN-LE", "LOCAL-LE", "CASE-LE", "Bemerkung", "SUBMITTER-"):
             self.assertNotIn(secret, text)
@@ -365,7 +366,7 @@ class DatenkranzModeTests(Base):
         # a row named by a code of 1 to 4 cases would show that the code occurs: such codes share one row
         subs = submissions()
         subs[0]["content"]["case"]["diagnosisRd"]["diagnoses"].append({"code": "ORPHA:12345"})
-        html, db = self.build("--mode", "datenkranz", self.write("export.json", subs))
+        html, db = self.build("--mode", "datenkranz", "--min-cell", "5", self.write("export.json", subs))
         kats = {r[0] for r in db.execute("SELECT kategorie FROM kennzahl")}
         self.assertNotIn("case.diagnosisRd.diagnoses[].code: ORPHA:12345", kats)
         self.assertNotIn("ORPHA:12345", html)
@@ -375,7 +376,7 @@ class DatenkranzModeTests(Base):
     def test_only_small_code_counts_of_the_les(self):
         # primary only (27.11.2026): a code count 1 to 4 of an LE is suppressed, Gesamt and every other cell exact
         p = self.write("export.json", submissions(n_a=23, n_b=9))
-        _, db = self.build("--mode", "datenkranz", p)
+        _, db = self.build("--mode", "datenkranz", "--min-cell", "5", p)
         rows = db.execute("SELECT k.kategorie, w.wert_text, w.unterdrueckt FROM wert_stand w JOIN kennzahl k USING (zeile) "
                           "WHERE w.zeitraum = 'gesamt'").fetchall()
         self.assertTrue(any(u for _, _, u in rows))
@@ -399,7 +400,7 @@ class Review20261126Tests(Base):
     def test_the_note_shows_the_case_count_as_the_matrix_does(self):
         # RD: the case count is exact since only the diagnosis codes are suppressed (26.11.2026); the note shows it
         # as the matrix does
-        _, db = self.build("--mode", "datenkranz", self.write("export.json", submissions(n_a=3, n_b=0)))
+        _, db = self.build("--mode", "datenkranz", "--min-cell", "5", self.write("export.json", submissions(n_a=3, n_b=0)))
         note = db.execute("SELECT hinweis FROM zeitraum").fetchone()[0]
         self.assertIn("3 Fälle", note)
         self.assertIn("nur die Zeilen, die zeigen, welche Erkrankung", note)
@@ -407,7 +408,7 @@ class Review20261126Tests(Base):
     def test_no_alle_next_to_a_suppressed_use_case(self):
         unknown = submissions(n_a=8, n_b=0, disease="unknownDisease")
         p = self.write("export.json", submissions(n_a=1, n_b=6) + unknown)
-        _, db = self.build("--mode", "datenkranz", p)
+        _, db = self.build("--mode", "datenkranz", "--min-cell", "5", p)
         self.assertNotIn("Alle", [r[0] for r in db.execute("SELECT kurz FROM zeitraum")])
 
     def test_free_text_is_counted_as_filled_only(self):
@@ -432,9 +433,9 @@ class Review20261126Tests(Base):
             self.build("--mode", "onko", self.write("a.json", onko_matrix()), self.write("b.json", second))
 
     def test_several_use_cases_have_no_time_series(self):
-        _, db = self.build("--mode", "datenkranz", self.write("export.json", submissions() + submissions(disease="oncological")))
+        _, db = self.build("--mode", "datenkranz", "--min-cell", "5", self.write("export.json", submissions() + submissions(disease="oncological")))
         self.assertEqual(db.execute("SELECT COUNT(*) FROM zeitreihe").fetchone()[0], 0)
-        _, db = self.build("--mode", "datenkranz", self.write("export1.json", submissions(disease="oncological")))
+        _, db = self.build("--mode", "datenkranz", "--min-cell", "5", self.write("export1.json", submissions(disease="oncological")))
         self.assertGreater(db.execute("SELECT COUNT(*) FROM zeitreihe").fetchone()[0], 0)
 
 

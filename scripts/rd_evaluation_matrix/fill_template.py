@@ -166,8 +166,8 @@ def suppression_line(result):
     a JSON without suppress_scope: all rows)"""
     if "min_cell" not in result:
         return "Keine Zellen unterdrückt: alle Zahlen exakt."
-    if result["min_cell"] <= 1:
-        return ""
+    if result["min_cell"] <= 1:      # the default since 02.12.2026
+        return "Keine Zellen unterdrückt: alle Zahlen exakt."
     k = result["min_cell"]
     scope = result.get("suppress_scope", "all")
     if scope == "codes" and result.get("suppressed", {}).get("complementary") == 0:     # from 27.11.2026

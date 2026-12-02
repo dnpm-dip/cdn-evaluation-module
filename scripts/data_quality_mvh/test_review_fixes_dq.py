@@ -79,5 +79,24 @@ class CountingTests(unittest.TestCase):
                 list(dq.Export(path).rows())
 
 
+class DecisionTests(unittest.TestCase):
+    """The decisions of the data holders of 02.12.2026"""
+
+    def test_a_corrected_follow_up_counts_once(self):
+        def fu(day, vital):
+            return {"followUpRds": [{"followUpDate": day, "vitalStatus": vital}]}
+        rows = [row(submission("t1", followUp=fu("2026-02-01", "living"), date="2026-03-01")),
+                row(submission("t2", "correction", followUp=fu("2026-02-01", "deceased"), date="2026-03-02")),
+                row(submission("t3", "followup", followUp=fu("2026-02-20", "living"), date="2026-03-03"))]
+        section = evaluate(rows)
+        self.assertEqual(cell(section, 47, "deceased"), (1, 2, 50.0))
+        self.assertEqual(cell(section, 47, "living"), (1, 2, 50.0))
+
+    def test_an_omitted_molecular_is_unchanged(self):
+        rows = [row(submission("t1", molecular={"smallVariants": [{"zygosity": "hemi"}]})),
+                row(submission("t2", "correction", date="2026-03-02"))]
+        self.assertEqual(cell(evaluate(rows), 33, "hemi"), (1, 1, 100.0))
+
+
 if __name__ == "__main__":
     unittest.main()

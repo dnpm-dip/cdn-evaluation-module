@@ -47,7 +47,7 @@ No suppression of small counts: by the rule of the project only rows by diagnosi
 suppressed, and this script has no row per diagnosis code. Two lines of row 23 (noMatchingCodeExists
 of the cases without Orpha code, and of those with fewer than three code systems) depend on which
 codes a case has; they are marked (Field.by_code, "by_diagnosis_code" in a section), and
-rd_evaluation_matrix.py suppresses them in its result as it suppresses its own Orphacode rows. This
+rd_evaluation_matrix.py with --min-cell N suppresses them in its result as its own Orphacode rows. This
 script writes them as they are. The files are meant for the data nodes and the LE concerned.
 
 Output: a CSV (";"-separated, UTF-8 with BOM, for Excel) with one line per field and value. With
@@ -615,7 +615,9 @@ def last_state(contents):
     composes it: the latest submission, with molecular of the latest submission that has one, the plan of the
     latest submission whose plan has content (a follow-up or partial submission may come without, or with an
     empty care plan), and the follow-up entries of all submissions, each once (a node may send only the latest
-    one with each submission)
+    one with each submission). A follow-up event is its followUpDate within the episode: a later submission's version (a
+    correction) replaces an earlier one (decision of the data holders, 02.12.2026); an entry without one is an event of
+    its own. A later submission without molecular or plan (also a correction) leaves them unchanged.
     """
     state = dict(contents[-1])
     state["molecular"] = next((c["molecular"] for c in reversed(contents) if isinstance(c.get("molecular"), dict)), None)
@@ -625,7 +627,9 @@ def last_state(contents):
     for content in contents:
         for name, entries in (content.get("followUp") if isinstance(content.get("followUp"), dict) else {}).items():
             for entry in items(entries):
-                follow_ups.setdefault(name, {}).setdefault(json.dumps(entry, sort_keys=True), entry)
+                given = entry.get("followUpDate") if isinstance(entry, dict) else None
+                event = ("date", given) if isinstance(given, str) and given else ("entry", json.dumps(entry, sort_keys=True))
+                follow_ups.setdefault(name, {})[event] = entry
     state["followUp"] = {name: list(entries.values()) for name, entries in follow_ups.items()}
     return state
 

@@ -33,7 +33,8 @@ Suppression applies to rare diseases (SE/RD) only: by decision of the data holde
 (mode onko, use case MTB in mode datenkranz) is not suppressed, every value is exact; an oncology matrix or time
 series with suppressed cells ("<5") is refused. RD: only the rows that tell which disease a case has are suppressed
 (decision of 26.11.2026: the diagnosis codes; the RD matrix decides for its rows, mode datenkranz suppresses the values
-of diagnoses[].code only), primary only since 27.11.2026: "<5" means 1 to 4 cases, and the file says so
+of diagnoses[].code only), and since 02.12.2026 only if the file says so (min_cell 2 or more; the RD matrix and mode datenkranz
+are exact by default, --min-cell 0), primary only since 27.11.2026: "<5" means 1 to 4 cases, and the file says so
 ("suppressed": {"complementary": 0}), then the page shows the bounds 1-4; in older files "<5" could also be a cell
 hidden to protect a neighbouring one (then "unterdrückt" without bounds). Never shown as 0, never computed back. problems[] (case keys, TANs) is never read.
 
@@ -683,7 +684,8 @@ def datenkranz_results(subs, failed, min_cell, use_cases):
                        f"(diagnoses[].code; Codes mit weniger als {min_cell} Fällen zusammen in der Zeile 'andere Codes'). Dort sind Fallzahlen von 1 bis {min_cell - 1} "
                        f"eines LE unterdrückt (<{min_cell}); keine Sekundärunterdrückung, einzelne Werte können sich aus Summen ergeben (Gesamt, die Monate). "
                        "Alle anderen Zahlen (Gesamt, Einreichungen, Fälle, Füllgrade, andere Werte) sind exakt, auch unter 5." if suppressed else
-                       "Keine Unterdrückung (Onkologie, Entscheidung der Datenhalter vom 26.11.2026): alle Werte exakt, auch unter 5."),
+                       "Keine Unterdrückung (" + ("Onkologie, Entscheidung der Datenhalter vom 26.11.2026" if ucs <= ONCOLOGY_USE_CASES else
+                                                  "ohne --min-cell, Entscheidung der Datenhalter vom 02.12.2026") + "): alle Werte exakt, auch unter 5."),
                       "Werte nur bei den Wertelisten-Feldern des Schemas, true/false und den Diagnosecodes; ein Wert außerhalb der Werteliste "
                       f"nur ab {dq.MIN_SHOWN} Fällen bei mindestens 2 LE, mit höchstens 24 Zeichen und weniger als 4 Ziffern, sonst unter "
                       f"'{OTHER_VALUES}'. Datumsfelder als Monate; alle anderen Felder nur als Füllgrad; ein Schlüssel, der kein Feldname "
@@ -909,7 +911,7 @@ def insert_quality(db, run, s, queries):
                 raise SystemExit(f"{run['path']}: data_quality, line {r['key']!r}, {e}: suppressed cell, but oncology is not suppressed "
                                  "(decision of the data holders, 26.11.2026)")
             if (run.get("suppressed", True) and r["by_diagnosis_code"] and e != TOTAL
-                    and any(number(x) is not None and 0 < x < 5 for x in (value, base))):
+                    and any(number(x) is not None and 0 < x < run.get("min_cell", 5) for x in (value, base))):
                 # RD: a line that depends on the diagnosis codes has an LE's count or base of 1 to 4 unsuppressed (as
                 # data_quality_mvh.py writes it standalone): not a section of an RD result, refused
                 raise SystemExit(f"{run['path']}: data_quality, line {r['key']!r}, {e}: a count or base of 1 to 4 in a line by diagnosis "
@@ -1183,7 +1185,8 @@ def footer(suppressed):
         return None
     exact = "nach Entscheidung der Datenhalter (26.11.2026) nicht unterdrückt, alle Werte sind exakt, auch unter 5."
     if not any(suppressed):
-        return "Nur Aggregate je LE. Keine Unterdrückung kleiner Zellen: Onkologische Daten werden " + exact
+        return ("Nur Aggregate je LE. Keine Unterdrückung kleiner Zellen: alle Werte sind exakt, auch unter 5 (Onkologie: Entscheidung der "
+                "Datenhalter vom 26.11.2026; Seltene Erkrankungen: ohne --min-cell, 02.12.2026).")
     return ("Nur Aggregate je LE. Unterdrückt wird nur bei Seltenen Erkrankungen (RD), und dort nur in den Zeilen aus den Diagnosecodes; "
             "onkologische Daten (MTB) werden " + exact
             + " RD: Unterdrückte Zellen („<5“, schraffiert) werden nie als 0 gezeigt und nie zurückgerechnet; eine unterdrückte Zelle kann auch"
@@ -1197,7 +1200,9 @@ def main(argv=None):
     ap.add_argument("--title", help="heading (default per mode)")
     ap.add_argument("--time-series", action="append", default=[], type=Path, metavar="FILE",
                     help="monthly/quarterly values: rd_time_series.py output (JSON or CSV), a matrix JSON with time_series, or *_zeitreihe.csv")
-    ap.add_argument("--min-cell", type=int, default=5, help="mode datenkranz, use case RD: counts below are suppressed (default: %(default)s)")
+    ap.add_argument("--min-cell", type=int, default=0,
+                    help="mode datenkranz, use case RD: suppress an LE's counts of 1 to N - 1 of the diagnosis codes, from N = 2 on; "
+                         "default 0: nothing suppressed (decision of the data holders, 02.12.2026)")
     ap.add_argument("--output", required=True, type=Path, help="HTML file to write")
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--synthetic", action="store_true", help="label as synthetic data")
@@ -1218,7 +1223,7 @@ def main(argv=None):
         for name, date, path, _ in parsed:
             subs, failed = load_submissions(path)
             ucs = sorted({s["uc"] for s in subs} | {uc for _, uc in failed})
-            sup = {uc: uc not in ONCOLOGY_USE_CASES for uc in ucs}
+            sup = {uc: uc not in ONCOLOGY_USE_CASES and args.min_cell >= 2 for uc in ucs}
             # no "Alle" next to a suppressed use case: Alle minus an exact (MTB) or separately suppressed use case
             # (unknown) would give the RD cells away; the use cases are never added up
             alle = len(ucs) > 1 and not any(sup.values())
@@ -1243,11 +1248,15 @@ def main(argv=None):
         hits = {k: sum(1 for s in sections if re.search(c["detect"], s)) for k, c in DOMAINS.items() if c["detect"]}
         mode = mode or (max(hits, key=hits.get) if max(hits.values()) > 0 else "allgemein")
         for l in runs:
-            l["suppressed"] = DOMAINS[mode]["suppressed"]
+            # RD: suppressed only if the file says so (min_cell 2 or more; older files without min_cell: as before); since
+            # 02.12.2026 the RD matrix is exact by default (min_cell 0)
+            min_cell = l["d"].get("min_cell")
+            l["min_cell"] = min_cell if number(min_cell) is not None else 5
+            l["suppressed"] = DOMAINS[mode]["suppressed"] and l["min_cell"] >= 2
             ts_cells = (c for r in (l["d"].get("time_series") or {}).get("rows") or [] for pers in r["values"].values() for c in pers.values())
             if not l["suppressed"] and n_suppressed(list(v for r in l["d"]["rows"] for v in r["values"].values()) + list(ts_cells)):
-                raise SystemExit(f"{l['path']}: suppressed cells (\"<5\"), but oncology is not suppressed (decision of the data holders, 26.11.2026); "
-                                 "rebuild the matrix with the current dnpm_evaluation_matrix.py")
+                raise SystemExit(f"{l['path']}: suppressed cells (\"<5\"), but the file is not suppressed (oncology: decision of the data holders, "
+                                 "26.11.2026; RD: min_cell below 2); rebuild it with the current scripts")
     cfg = DOMAINS[mode]
 
     names = list(dict.fromkeys(l["zr_name"] for l in runs))
@@ -1284,9 +1293,10 @@ def main(argv=None):
     for p in args.time_series:
         series.append(read_time_series(p, labels_back, main_values))
         extra.append(p)
-        if cfg["suppressed"]:
+        hidden = n_suppressed(v for *_, cells in series[-1][4] for v in cells.values())
+        if hidden and cfg["suppressed"]:
             suppressed_series.append(series[-1][0])
-        elif n_suppressed(v for *_, cells in series[-1][4] for v in cells.values()):
+        elif hidden:
             raise SystemExit(f"{p}: suppressed cells (\"<5\"), but oncology is not suppressed (decision of the data holders, 26.11.2026); "
                              "rebuild it with the current dnpm_evaluation_matrix.py")
 

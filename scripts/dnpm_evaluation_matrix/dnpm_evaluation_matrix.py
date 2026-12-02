@@ -1014,11 +1014,19 @@ def evaluate_case(case, reference_date, min_medical_days):
     molecular = next((s["molecular"] for s in reversed(case.submissions) if isinstance(s.get("molecular"), dict)), None)
 
     # follow-ups of all submissions (a node may send only the latest one), the latest by followUpDate
-    follow_ups = [(parse_date(f.get("followUpDate")), i, f) for i, s in enumerate(case.submissions)
-                  for f in items(dig(s, "followUp", "followUpOds")) if isinstance(f, dict)]
+    # each follow-up event once: an event is its followUpDate within the episode, a later submission's version (a
+    # correction) replaces an earlier one (decision of the data holders, 02.12.2026); without followUpDate the entry itself
+    events = {}
+    for i, s in enumerate(case.submissions):
+        for f in items(dig(s, "followUp", "followUpOds")):
+            if isinstance(f, dict):
+                given = f.get("followUpDate")
+                events[("date", given) if isinstance(given, str) and given else ("entry", json.dumps(f, sort_keys=True))] = (
+                    parse_date(given), i, f)
+    follow_ups = list(events.values())
     follow_up = max(follow_ups, key=lambda x: (x[0] or date.min, x[1]), default=(None, None, None))[2]
-    # each follow-up once (a submission may repeat the earlier ones), and the dates of a contact
-    fu_entries = list({json.dumps(f, sort_keys=True): f for _, _, f in follow_ups}.values())
+    # the dates of a contact
+    fu_entries = [f for _, _, f in follow_ups]
     # the dates of the follow-ups and contacts, a month (YYYY-MM) as its 15th as on the timeline, sorted; the same
     # for the state (current, lost) and the days to the first follow-up
     fu_dates = sorted({d for d in (milestone_date(f.get("followUpDate")) for _, _, f in follow_ups) if d})

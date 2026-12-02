@@ -131,10 +131,11 @@ For a total matrix together with matrices per quarter, use `monthly_matrices.py`
 (https://www.orphadata.com/data/xml/en_product7.xml), needed for the disease groups.
 Tests: `python3 -m unittest discover -s scripts/rd_evaluation_matrix`.
 
-Small-cell suppression (`--min-cell`, default 5, 1 disables). By decision of the data holders (26. and 27.11.2026)
-only the diagnosis codes are suppressed, and only primarily: in the rows that tell *which* disease a case has, the
+Small-cell suppression (`--min-cell N`, default 0): **by default nothing is suppressed**, every count is exact
+(decision of the data holders, 02.12.2026; `"min_cell": 0` and `"suppressed": {"cells": 0, "complementary": 0}` in the
+JSON). Only with `--min-cell N`, N ≥ 2, the diagnosis codes are suppressed, and only primarily (26. and 27.11.2026): in the rows that tell *which* disease a case has, the
 rows derived from its diagnosis codes (Orphacode, and the ICD-10 codes of the neuromuscular group; `CODE_SECTIONS`,
-`CODE_ITEMS` in `rd_evaluation_matrix.py`), an LE's count of 1 to `--min-cell − 1` is shown as `<5`:
+`CODE_ITEMS` in `rd_evaluation_matrix.py`), an LE's count of 1 to N − 1 is shown as `<N`:
 - `Orphacode` (without Orphacode, `noMatchingCodeExists`),
 - `Erkrankungsgruppen gesamt`, `Erkrankungsgruppen Adult (ab 18)`, `Erkrankungsgruppen Pädiatrisch (unter 18)`,
   each group with its status rows (group × status),
@@ -247,7 +248,11 @@ to 36). Values and paths are those of the BfArM schema, not the spellings of the
 - **Unit**: cases, not submissions. An episode with an initial submission is one case, counted once in its last
   state whatever corrections, additions and follow-ups it has: the latest submission, `molecular` and `plan` of the
   latest submission that has them, the follow-up entries of all submissions, each once (as the two matrix scripts
-  build their cases). The research consents (rows 11 to 14) are evaluated in the state of the initial submission.
+  build their cases). A later submission without `molecular` or `plan`, also a correction, leaves them unchanged
+  (decision of the data holders, 02.12.2026; the RD matrix too takes the variants of the latest submission with
+  `molecular`). A follow-up event is its `followUpDate` within the episode: a later submission's version of it (a
+  correction) replaces the earlier one and counts once; follow-ups of different dates stay separate (02.12.2026, the
+  same in the RD and oncology matrices). The research consents (rows 11 to 14) are evaluated in the state of the initial submission.
   Only rows 6 (submission types) and 7 (fields changed by corrections and additions) count submissions.
 - **Period**: `--from`/`--until` select the cases by the date of their earliest initial submission, the submissions of
   rows 6 and 7 by their own date. `--per-quarter` also writes one file per calendar quarter with data
@@ -272,8 +277,8 @@ to 36). Values and paths are those of the BfArM schema, not the spellings of the
 - **No suppression**: only rows by diagnosis code are suppressed in this project, and these queries have no row per
   diagnosis code. Two lines of row 23 depend on which codes a case has (`noMatchingCodeExists` of the cases without
   Orpha code, and of those with fewer than three code systems). The script writes them as they are;
-  `rd_evaluation_matrix.py` suppresses them in its result like its own Orphacode rows (an LE's count or base of 1 to
-  `--min-cell` − 1 as `<5`, primary only). The files are for the data nodes and the LE concerned, not for publication.
+  `rd_evaluation_matrix.py` suppresses them in its result like its own Orphacode rows when run with `--min-cell N`
+  (an LE's count or base of 1 to N − 1 as `<N`, primary only; by default not). The files are for the data nodes and the LE concerned, not for publication.
 - What the Datenkranz can't answer stays as a line "nicht verfügbar" with the reason (consistency of the main
   diagnosis with the follow-up, correctness of the topography code against the ICD-O-3 catalogue).
 ```
@@ -289,7 +294,7 @@ oncology: by the earliest one, a submission without `metaData.submission.date` b
 section counts every episode with a dated initial submission, also a case the matrix counts as not evaluable in its
 plausibility checks, so its case count can be higher than that of the matrix; its notes say this, and for RD also that
 variants and recommendations are those of the last state described above, while the matrix reads the variants of the
-latest submission and the recommendations of all submissions. The columns are the LEs of the matrix: submissions
+latest submission with `molecular` and the recommendations of all submissions. The columns are the LEs of the matrix: submissions
 (rows 6 and 7) of an LE without a case or plausibility check in the period are in Gesamt only. It is exact, except the two
 lines of row 23 named above in the RD result.
 A line of the section says what it is for programs, so that none has to read the German labels (`"format": 2` of
@@ -310,8 +315,8 @@ library only, on PROD). It parses the export once for RD and oncology and writes
 periods as `<period>` = `gesamt`. The first period is that of the earliest initial submission in the export, so
 there are no empty leading periods; `--from`/`--until` (`YYYY-MM` or `YYYY-Qn`) narrow the range.
 - RD (SE): **only per quarter**, `--period month` is refused for `--matrix rd` and `both` (monthly RD cells are
-  small). Each file, the total and every quarter, is suppressed on its own, primary only (see above): a quarter's
-  suppressed count can follow from the total and the other quarters. `--min-cell` and `--follow-up-months` apply to
+  small). Exact by default; with `--min-cell N` each file, the total and every quarter, is suppressed on its own,
+  primary only (see above): a quarter's suppressed count can follow from the total and the other quarters. `--min-cell` and `--follow-up-months` apply to
   the RD matrices.
 - Oncology: **not suppressed** (decision of the data holders, see `scripts/dnpm_evaluation_matrix/README.md`); the
   total matrix carries the time series by the same periods.

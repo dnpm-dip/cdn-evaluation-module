@@ -131,7 +131,7 @@ builder writes them into the markup and the leading comment.
   export that isn't a field name of the schema's kind (camelCase, fewer than 4 digits) is shown as `*`. The episode
   of a submission is keyed by its resolved LE (site, else submitterId), also without site. The skipped paths are listed by name in the notes of the page; the case count
   in the notes is the one shown (suppressed where the cell is).
-- **Suppression applies to rare diseases (SE/RD) only.** By decision of the data holders (26.11.2026) oncology data
+- **Suppression applies to rare diseases (SE/RD) only.** Since 02.12.2026 the RD matrix is exact by default (`min_cell` 0): an RD result is treated as suppressed only if it says so (`min_cell` 2 or more, or no `min_cell` in older files); one that says it isn't but has `<5` cells is refused. By decision of the data holders (26.11.2026) oncology data
   is not suppressed: mode `onko` and the use case MTB of mode `datenkranz` show every value exactly, also below 5, and
   the page then says so instead of explaining suppression (footer, legends, month charts). An oncology matrix or time
   series that still contains suppressed cells (`<5`, from an older `dnpm_evaluation_matrix.py`) is refused.
@@ -143,11 +143,12 @@ builder writes them into the markup and the leading comment.
   complementary suppression ("<5" also 0 or 5 and more) are shown as "unterdrückt" without bounds. The page never
   shows a suppressed cell as 0 and never computes a value back. Changes are "n. b." (not computable) as soon as one side is suppressed.
   In the month charts, a month that would follow from the whole period minus the others is hidden too.
-- Mode `datenkranz` suppresses the use case RD (and submissions without a known use case) like the RD matrix, only
+- By default (`--min-cell 0`, decision of 02.12.2026) mode `datenkranz` suppresses nothing. With `--min-cell N`, N ≥ 2,
+  it suppresses the use case RD (and submissions without a known use case) like the RD matrix, only
   in the rows of the diagnosis codes: the values of `…diagnoses[].code` (`DIAGNOSIS_CODE_PATH`; not their fill
   rate). A code of fewer than `--min-cell` cases in the use case gets no row of its own (its name would show that it
   occurs): such codes are counted together in the row `andere Codes (je unter 5 Fällen)` (`OTHER_CODES`). There an LE's
-  counts from 1 to `--min-cell` − 1 (default 5) are suppressed, nothing else (no complementary suppression: a value
+  counts from 1 to N − 1 are suppressed, nothing else (no complementary suppression: a value
   can follow from Gesamt or the months). Gesamt and every other row (submissions, cases, fill rates, other values)
   are exact, also below 5. The use case MTB is exact. There
   is no use case `Alle` next to a suppressed use case: all use cases minus the exact MTB, or minus a separately

@@ -118,6 +118,27 @@ class MatrixModeTests(Base):
         self.assertEqual(db.execute("SELECT faelle FROM v_le_profil WHERE le = 'LE-A'").fetchone()[0], 40)
         self.assertEqual(db.execute("SELECT art FROM facette WHERE abschnitt = 'Diagnosestatus (alle Fälle)'").fetchone()[0], "teilung")
 
+    def test_the_plausibility_checks_under_their_old_and_new_name(self):
+        # results before 12/2026 name the section "Rückfragen an LE (…)" and carry problems[] (case keys, TANs)
+        v = lambda value, base: {"value": value, "base": base, "percent": round(100 * value / base, 1)}
+        jsons = []
+        for name, section in (("alt", "Rückfragen an LE (Anzahl, Einzelfälle siehe Rückfragen)"),
+                              ("neu", "Plausibilitätsprüfungen (Anzahl Fälle)")):
+            m = matrix(period=f"Zeitraum {name}")
+            if name == "neu":
+                del m["problems"]
+            m["rows"] += [{"key": f"{section} | {item}", "section": section, "item": item, "unit": "Anzahl",
+                           "base_label": "Fälle", "values": {"Gesamt": v(n, 47), "LE-A": v(n, 40), "LE-B": v(0, 7)}}
+                          for item, n in (("GFK1 nach dem Einreichungsdatum", 3), ("Fall nicht auswertbar", 44))]
+            jsons.append(f"{name}={self.write(f'{name}.json', m)}")
+            _, db = self.build("--mode", "rd", jsons[-1])          # each alone: no distribution of the counts
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM facette WHERE abschnitt = ?", (section,)).fetchone()[0], 0, name)
+        html, db = self.build("--mode", "rd", *jsons)
+        self.assertNotIn("SECRET", html)
+        sections = {r[0] for r in db.execute("SELECT abschnitt FROM kennzahl")}
+        self.assertTrue({"Rückfragen an LE (Anzahl, Einzelfälle siehe Rückfragen)", "Plausibilitätsprüfungen (Anzahl Fälle)"} <= sections)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM facette WHERE abschnitt LIKE 'Rückfragen%' OR abschnitt LIKE 'Plausibilit%'").fetchone()[0], 0)
+
     def test_bounds_only_without_complementary_suppression(self):
         p = self.write("rd.json", matrix(complementary=0))
         _, db = self.build(p)

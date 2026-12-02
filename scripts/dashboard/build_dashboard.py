@@ -49,6 +49,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 TEMPLATE = HERE / "template.html"
 TOTAL = "Gesamt"
+# the counts of the plausibility checks: no distribution, no key figure; "Rückfragen an LE (…)" in results before 12/2026
+CHECK_SECTIONS = ("Plausibilitätsprüfungen", "Rückfragen")
 
 # ===================================================================== third-party files (pinned)
 VENDOR_PINS = {
@@ -241,7 +243,7 @@ def facets(rows, nr):
     for r in rows:
         per.setdefault(r["section"], []).append(r)
     for section, rs in per.items():
-        if re.match(r"^Rückfragen", section):
+        if section.startswith(CHECK_SECTIONS):
             continue
         cand = [r for r in rs if r["unit"] == "Anzahl" and r["base_label"] and "Mehrfachnennung" not in r["item"] + section
                 and not section.startswith("Füllgrad")]
@@ -807,7 +809,7 @@ FROM {src} w JOIN kennzahl k ON k.zeile = w.zeile""")
         if not cfg["kern"]:
             seen = set()
             for r in rows:
-                if (r["section"] not in seen and r is not cases_r and r["unit"] == "Anzahl" and r["base_label"] and not r["section"].startswith("Rückfragen")
+                if (r["section"] not in seen and r is not cases_r and r["unit"] == "Anzahl" and r["base_label"] and not r["section"].startswith(CHECK_SECTIONS)
                         and isinstance(r["values"].get(TOTAL, {}).get("percent"), (int, float))):
                     seen.add(r["section"])
                     kern.append({"k": f"k{len(kern) + 1}", "t": r["item"] if len(r["item"]) <= 40 else r["item"][:39] + "…", "gfk": False, "zeile": nr[r["key"]]})

@@ -115,8 +115,45 @@ def cases(*contents, **kwargs):
     return run([row(str(i), c) for i, c in enumerate(contents)], **kwargs)
 
 
-def problems(result, kind):
-    return [p for p in result["problems"] if p["problem"] == kind]
+def identifiers_in(directory, secrets, skip=()):
+    """(file, secret) of every written file (xlsx unzipped) under directory that contains one of the secrets"""
+    hits = []
+    for root, _, names in os.walk(directory):
+        for name in sorted(set(names) - set(skip)):
+            path = os.path.join(root, name)
+            if zipfile.is_zipfile(path):
+                with zipfile.ZipFile(path) as z:
+                    text = "".join(z.read(n).decode("utf-8", "replace") for n in z.namelist())
+            else:
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+            hits += [(name, secret) for secret in secrets if secret in text]
+    return hits
+
+
+SECRETS = ("PATIENT-SECRET", "EPISODE-SECRET", "TAN-SECRET")
+
+
+def secret_export(path):
+    """An export-datenkranz file whose cases fail plausibility checks, with distinctive patient and episode ids and
+    TANs (SECRETS): GFK2 after the submission, an episode without initial, an unreadable case, a failed conversion"""
+    def entry(i, content, kind="initial"):
+        content["metaData"]["submission"]["type"] = kind
+        return {"site": "LE-A", "useCase": "RD", "patient": f"PATIENT-SECRET-{i}", "episodeOfCare": f"EPISODE-SECRET-{i}",
+                "tan": f"TAN-SECRET-{i}", "submittedAt": "2025-03-01T10:00:00", "content": content}
+    broken = datenkranz("TAN-SECRET-4")
+    del broken["case"]["diagnosisRd"]["diagnosticAssessment"]
+    rows = [entry(i, datenkranz(f"TAN-SECRET-{i}", plan_date="2028-01-01", orpha="ORPHA:999")) for i in range(3)]
+    rows += [entry(3, datenkranz("TAN-SECRET-3"), "followup"), entry(4, broken)]
+    failures = [{"site": "LE-A", "useCase": "RD", "patient": "PATIENT-SECRET-0", "episodeOfCare": "EPISODE-SECRET-0",
+                 "tan": "TAN-SECRET-9", "submittedAt": "2025-04-01T10:00:00", "error": "conversion failed"}]
+    with open(path, "w") as f:
+        json.dump({"tables": [{"name": "datenkranz", "rows": rows}, {"name": "failures", "rows": failures}]}, f)
+
+
+def problems(result, kind, entity=rdm.TOTAL):
+    """The count of a plausibility check (the result has no case list)"""
+    return get(result, rdm.PROBLEMS_SECTION, kind, entity)
 
 
 class CaseTests(unittest.TestCase):
@@ -133,7 +170,7 @@ class CaseTests(unittest.TestCase):
         self.assertEqual(get(result, "Fälle", "Fallzahl gesamt (Episoden mit Erstmeldung)"), 1)
         self.assertEqual(get(result, "Diagnosestatus (alle Fälle)", "Diagnose"), 1)          # from t2
         self.assertEqual(get(result, "Fälle", "Episoden ohne Erstmeldung (nicht in den Fällen)"), 1)
-        self.assertEqual([p["tan"] for p in problems(result, rdm.P_WITHOUT_INITIAL)], ["t4"])
+        self.assertEqual(problems(result, rdm.P_WITHOUT_INITIAL), 1)
         self.assertIn("2 Testeinreichungen verworfen.", result["notes"])
 
     def test_latest_submission_by_parsed_submitted_at_across_time_zones(self):
@@ -187,7 +224,7 @@ class LeTests(unittest.TestCase):
         failures = [rdm.Failure("UKT", '["UKT", "p9", "e1"]', "t9", "conversion failed: x")]
         result = run([row("a", datenkranz("t1"), site="UKT")], failures=failures)
         self.assertEqual(get(result, "Fälle", "Einreichungen nicht konvertierbar (nicht in den Fällen)", "UKT"), 1)
-        self.assertEqual(problems(result, rdm.P_NOT_CONVERTED)[0]["detail"], "conversion failed: x")
+        self.assertEqual(problems(result, rdm.P_NOT_CONVERTED), 1)
         self.assertEqual(get(result, "Fälle", "davon Episode mit älterem Stand ausgewertet (eine spätere Einreichung nicht konvertierbar)", "UKT"), 0)
 
     def test_a_failure_of_an_evaluated_episode_is_marked(self):
@@ -196,7 +233,7 @@ class LeTests(unittest.TestCase):
         result = run([row("a", datenkranz("t1"), site="UKT")], failures=failures)
         self.assertEqual(get(result, "Fälle", "Fallzahl gesamt (Episoden mit Erstmeldung)", "UKT"), 1)
         self.assertEqual(get(result, "Fälle", "davon Episode mit älterem Stand ausgewertet (eine spätere Einreichung nicht konvertierbar)", "UKT"), 1)
-        self.assertTrue(problems(result, rdm.P_NOT_CONVERTED)[0]["detail"].startswith("Episode mit älterem Stand ausgewertet"))
+        self.assertEqual(problems(result, rdm.P_NOT_CONVERTED), 1)
 
 
 class RowTests(unittest.TestCase):
@@ -288,7 +325,7 @@ class RowTests(unittest.TestCase):
                          (2, 66.7))
         self.assertEqual(get(result, medical, "nicht berechenbar: noch keine GFK2"), 1)
         # 10 days from GFK1 to GFK2 is implausibly short
-        self.assertEqual([p["case"] for p in problems(result, rdm.P_SHORT_MEDICAL)], ['"b"'])
+        self.assertEqual(problems(result, rdm.P_SHORT_MEDICAL), 1)
 
     def test_impossible_dates_are_problems_and_left_out_of_the_durations(self):
         result = cases(
@@ -299,13 +336,10 @@ class RowTests(unittest.TestCase):
             datenkranz("t3", gfk1="2025-04-10", plan_date="2025-05-10", submitted="2025-03-01"),
         )
         self.assertEqual(get(result, "Bearbeitungsdauer medizinisch", "Mittelwert (Tage)"), 31.0)
-        self.assertEqual(get(result, "Bearbeitungsdauer medizinisch", "nicht berechenbar: unmögliches Datum (siehe Rückfragen)"), 2)
-        gfk2 = problems(result, rdm.P_GFK2_AFTER_SUBMISSION)
-        self.assertEqual([p["tan"] for p in gfk2], ["t2", "t3"])
-        self.assertIn("2028-02-10", gfk2[0]["detail"])
-        self.assertIn("1076 Tage", gfk2[0]["detail"])
-        self.assertEqual([p["tan"] for p in problems(result, rdm.P_GFK1_AFTER_SUBMISSION)], ["t3"])
-        self.assertEqual(get(result, "Rückfragen an LE", rdm.P_GFK2_AFTER_SUBMISSION), 2)
+        self.assertEqual(get(result, "Bearbeitungsdauer medizinisch", "nicht berechenbar: unmögliches Datum (siehe Plausibilitätsprüfungen)"), 2)
+        self.assertEqual(problems(result, rdm.P_GFK2_AFTER_SUBMISSION), 2)      # t2, t3
+        self.assertEqual(problems(result, rdm.P_GFK1_AFTER_SUBMISSION), 1)      # t3
+        self.assertEqual(get(result, "Plausibilitätsprüfungen", rdm.P_GFK2_AFTER_SUBMISSION), 2)
 
     def test_an_impossible_date_of_an_earlier_submission_is_not_hidden_by_a_later_one(self):
         rows = [
@@ -315,8 +349,7 @@ class RowTests(unittest.TestCase):
                 "2025-04-01T10:00:00"),
         ]
         result = run(rows)
-        self.assertEqual([p["tan"] for p in problems(result, rdm.P_GFK1_AFTER_SUBMISSION)], ["t2"])
-        self.assertIn("Einreichung t1", problems(result, rdm.P_GFK1_AFTER_SUBMISSION)[0]["detail"])
+        self.assertEqual(problems(result, rdm.P_GFK1_AFTER_SUBMISSION), 1)      # found in t1, though t2 is fine
         self.assertEqual(get(result, "Bearbeitungsdauer medizinisch", "Dauer berechenbar"), 0)
 
     def test_sequencing_and_diagnosis_rates(self):
@@ -330,7 +363,7 @@ class RowTests(unittest.TestCase):
         self.assertEqual([get(result, "Sequenzierung", l) for l in ("WGS", "lrWGS", "Panel")], [2, 1, 1])
         # only genome sequenced cases by extent; the panel is a problem
         self.assertEqual([get(result, "WGS-Seq. Art", e) for e in ("Single", "Duo", "Trio")], [0, 1, 2])
-        self.assertEqual([p["tan"] for p in problems(result, rdm.P_NO_GENOME)], ["t4"])
+        self.assertEqual(problems(result, rdm.P_NO_GENOME), 1)          # t4
         self.assertEqual(get(result, "Indikation", "Keine Indikation zur Genomsequenzierung (metaData.decisionToInclude = false)"), 1)
         # t3 was not sequenced: counted as a case, but not in the diagnosis status (it would be "offen" forever)
         self.assertEqual(get(result, "Fälle", "davon nicht sequenziert (keine Indikation oder libraryType none, nicht im Diagnosestatus)"), 1)
@@ -363,7 +396,7 @@ class RowTests(unittest.TestCase):
         self.assertEqual(get(result, years, f"{rdm.OTHER_TESTS}: unbekannt"), 1)
         self.assertEqual(get(result, "Vorbefunde nach Jahr, Status Undiagnostiziert", "Genom (LR): 2017 und älter"), 1)
         # the panel of 2026 is after the indication board of 2025-01-10
-        self.assertEqual([p["tan"] for p in problems(result, rdm.P_PRIOR_AFTER_GFK1)], ["t1"])
+        self.assertEqual(problems(result, rdm.P_PRIOR_AFTER_GFK1), 1)
 
     def test_recommendations_over_all_submissions(self):
         rows = [
@@ -496,13 +529,13 @@ class DiseaseGroupTests(unittest.TestCase):
         # the unmapped head only on stderr for the KDK: in the notes it would show that its cases occur
         self.assertIn("123456", err)
         self.assertFalse(any("123456" in note for note in result["notes"]))
-        # diagnosed cases without group are clarified with the LE
-        self.assertEqual(sorted(p["tan"] for p in problems(result, rdm.P_DIAGNOSIS_WITHOUT_GROUP)), ["t4", "t5", "t6", "t8"])
+        # diagnosed cases without group are counted (t4, t5, t6, t8)
+        self.assertEqual(problems(result, rdm.P_DIAGNOSIS_WITHOUT_GROUP), 4)
 
     def test_no_groups_without_linearisation(self):
         result = run([row("a", datenkranz("t1"))], heads=None)
         self.assertFalse(any(r["section"].startswith("Erkrankungsgruppen") for r in result["rows"]))
-        self.assertEqual(problems(result, rdm.P_DIAGNOSIS_WITHOUT_GROUP), [])
+        self.assertEqual(problems(result, rdm.P_DIAGNOSIS_WITHOUT_GROUP), 0)
 
     def test_linearisation(self):
         xml = """<?xml version="1.0" encoding="UTF-8"?><JDBOR><DisorderList>
@@ -577,13 +610,12 @@ class InputOutputTests(unittest.TestCase):
             rdm.main([path, "--output", out, "--min-cell", "1"])
             with open(out + ".csv", encoding="utf-8-sig") as f:
                 lines = f.read().splitlines()
-            with open(out + "_rueckfragen.csv", encoding="utf-8-sig") as f:
-                problem_lines = f.read().splitlines()
+            files = sorted(os.listdir(tmp))
         self.assertEqual(lines[0], "LE;Abschnitt;Kategorie;Einheit;Wert;Bezug;Basis;Anteil (%)")
         self.assertIn("Gesamt;Geschlecht;w;Anzahl;1;Fälle;1;100,0", lines)
         self.assertIn("260000001;Geschlecht;w;Anzahl;1;Fälle;1;100,0", lines)
-        self.assertEqual(len(problem_lines), 2)
-        self.assertTrue(problem_lines[1].startswith(f"260000001;{rdm.P_GFK2_AFTER_SUBMISSION};"))
+        self.assertIn(f"Gesamt;{rdm.PROBLEMS_SECTION};{rdm.P_GFK2_AFTER_SUBMISSION};Anzahl;1;;;", lines)
+        self.assertEqual(files, ["in.json", "matrix.csv", "matrix.json"])        # no case list
 
 
 def synthetic(seed=7, sizes=(("LE-A", 41), ("LE-B", 13), ("LE-C", 6))):
@@ -825,7 +857,7 @@ class DataQualityTests(unittest.TestCase):
         self.assertEqual(quality(result, 4, dq.WITH_INITIAL)[0], 2)
         self.assertEqual(quality(result, 27, dq.SUM)[0], 1)
         note = result["data_quality"]["notes"][-1]
-        for text in ("nicht auswertbar zurückfragt", "Varianten der letzten Einreichung", "stehen nur in Gesamt"):
+        for text in ("nicht auswertbar zählt", "Varianten der letzten Einreichung", "stehen nur in Gesamt"):
             self.assertIn(text, note)
 
     def test_only_rd_submissions(self):
@@ -848,8 +880,10 @@ class XlsxTests(unittest.TestCase):
         with open(path, "w") as f:
             json.dump(entries, f)
         out = os.path.join(tmp.name, "matrix")
-        with contextlib.redirect_stderr(io.StringIO()):
+        self.err = io.StringIO()
+        with contextlib.redirect_stderr(self.err):
             rdm.main([path, "--output", out, *args])
+        self.dir = tmp.name
         with open(out + ".json", encoding="utf-8") as f:
             result = json.load(f)
         xml = None
@@ -861,17 +895,19 @@ class XlsxTests(unittest.TestCase):
     def test_no_workbook_unless_asked_for(self):
         _, xml, files = self.main()
         self.assertIsNone(xml)
-        self.assertEqual(files, ["in.json", "matrix.csv", "matrix.json", "matrix_rueckfragen.csv"])
+        self.assertEqual(files, ["in.json", "matrix.csv", "matrix.json"])
 
-    def test_the_workbook_never_has_the_rueckfragen(self):
+    def test_no_output_has_a_case_identifier(self):
+        # every case fails a plausibility check (GFK2 after the submission): counted, but no case key or TAN written
         for args in (("--xlsx",), ("--xlsx", "--rueckfragen-per-le")):
             result, xml, files = self.main(*args)
-            self.assertIn("matrix.xlsx", files)
-            self.assertEqual("problems" in result, "--rueckfragen-per-le" not in args)
-            for secret in ("secret-case", "SECRET-TAN"):
-                self.assertNotIn(secret, xml, args)
+            self.assertEqual(files, ["in.json", "matrix.csv", "matrix.json", "matrix.xlsx"])
+            self.assertNotIn("problems", result)
+            self.assertEqual(get(result, rdm.PROBLEMS_SECTION, rdm.P_GFK2_AFTER_SUBMISSION, "LE-A"), 3)
+            self.assertEqual(identifiers_in(self.dir, ("secret-case", "SECRET-TAN"), skip=("in.json",)), [], args)
             for sheet in ("Anzahl", "Basis", "Anteil %", "Datenqualität", "Hinweise"):
                 self.assertIn(f'<sheet name="{sheet}"', xml)
+            self.assertEqual("has no effect any more" in self.err.getvalue(), "--rueckfragen-per-le" in args)
 
     def test_the_workbook_has_the_numbers_of_the_json(self):
         result, xml, _ = self.main("--xlsx", "--rueckfragen-per-le")
@@ -879,6 +915,57 @@ class XlsxTests(unittest.TestCase):
         self.assertIn(">&lt;5</t>", xml)                                         # suppressed in the workbook too
         self.assertEqual(quality(result, 4, dq.WITH_INITIAL, "LE-A"), (3, 3, 100.0))
         self.assertIn(">RD-Fälle mit Erstmeldung im Zeitraum</t>", xml)
+
+class NoIdentifierTests(unittest.TestCase):
+    """No written file has a patient or episode id or a TAN: the plausibility checks are counts only"""
+
+    def test_matrix_and_filled_template(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "export.json")
+            secret_export(path)
+            out = os.path.join(tmp, "out", "matrix")
+            os.mkdir(os.path.dirname(out))
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rdm.main([path, "--orphanet", self.linearisation(tmp), "--output", out, "--min-cell", "1", "--xlsx",
+                          "--rueckfragen-per-le"])
+            with open(out + ".json", encoding="utf-8") as f:
+                result = json.load(f)
+            self.assertEqual(identifiers_in(os.path.dirname(out), SECRETS), [])
+            for kind, n in ((rdm.P_GFK2_AFTER_SUBMISSION, 3), (rdm.P_WITHOUT_INITIAL, 1), (rdm.P_UNREADABLE, 1),
+                            (rdm.P_NOT_CONVERTED, 1), (rdm.P_DIAGNOSIS_WITHOUT_GROUP, 3)):
+                self.assertEqual(problems(result, kind, "LE-A"), n, kind)
+            self.assertIn("has no effect any more", err.getvalue())
+            try:
+                import fill_template
+            except ImportError:
+                self.skipTest("fill_template.py needs openpyxl")
+            import openpyxl
+            # a template made before 12/2026, with the sheet of the case list, filled from a result with "problems"
+            template = os.path.join(tmp, "template.xlsx")
+            fill_template.new_template(result, template)
+            wb = openpyxl.load_workbook(template)
+            wb.create_sheet(fill_template.PROBLEMS).append(["LE", "Problem", "Fall", "Einreichung (tanC)", "Detail"])
+            wb.save(template)
+            old = dict(result, problems=[{"le": "LE-A", "problem": rdm.P_UNREADABLE, "case": "PATIENT-SECRET-4",
+                                          "tan": "TAN-SECRET-4", "detail": ""}])
+            with open(os.path.join(tmp, "old.json"), "w") as f:
+                json.dump(old, f)
+            with contextlib.redirect_stdout(io.StringIO()):
+                fill_template.main([os.path.join(tmp, "old.json"), template, "--output", out + "_template.xlsx"])
+            self.assertNotIn(fill_template.PROBLEMS, openpyxl.load_workbook(out + "_template.xlsx").sheetnames)
+            self.assertEqual(identifiers_in(os.path.dirname(out), SECRETS), [])
+
+    @staticmethod
+    def linearisation(tmp):
+        """ORPHA:999 under a head without template group: diagnosed cases without disease group"""
+        path = os.path.join(tmp, "en_product7.xml")
+        with open(path, "w") as f:
+            f.write("<JDBOR><DisorderList><Disorder><OrphaCode>999</OrphaCode><DisorderDisorderAssociationList>"
+                    "<DisorderDisorderAssociation><TargetDisorder><OrphaCode>123456</OrphaCode></TargetDisorder>"
+                    "</DisorderDisorderAssociation></DisorderDisorderAssociationList></Disorder></DisorderList></JDBOR>")
+        return path
+
 
 
 if __name__ == "__main__":

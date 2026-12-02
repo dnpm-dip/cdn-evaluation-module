@@ -63,7 +63,8 @@ class RunTests(unittest.TestCase):
         with open(path, "w", encoding="utf-8") as f:
             json.dump(entries, f)
         out = os.path.join(tmp.name, "out")
-        with redirect_stderr(StringIO()):
+        self.err = StringIO()
+        with redirect_stderr(self.err):
             mm.main([path, "--matrix", kind, "--reference-date", "2026-11-01", "--output-dir", out, *args])
         directory = os.path.join(out, kind)
         results = {}
@@ -157,20 +158,43 @@ class RunTests(unittest.TestCase):
         self.assertEqual(list(results), ["dnpm_2025-11", "dnpm_2025-12", "dnpm_gesamt"])
         self.assertEqual(results["dnpm_gesamt"]["time_series"]["periods"], ["2025-11", "2025-12"])
 
-    def test_rueckfragen_per_le_writes_no_file_of_all_les(self):
-        _, files = self.oncology(3, "--rueckfragen-per-le")
-        self.assertFalse([f for f in files if f.endswith("_rueckfragen.csv")])
-        self.assertIn("dnpm_2025-Q4_rueckfragen_LE-A.csv", files)
-        self.assertIn("dnpm_gesamt_rueckfragen_LE-B.csv", files)
-        entries = [{"case": "c0", "submittedAt": "2025-11-03T10:00:00", "site": "LE-A",
+    def test_the_option_rueckfragen_per_le_is_accepted_and_has_no_effect(self):
+        entries = [{"case": "c0", "submittedAt": "2025-11-03T10:00:00", "site": "LE-A",      # GFK1 after the submission
                     "content": rdt.datenkranz("t0", submitted="2025-11-03", gfk1="2025-11-10", plan_date="2025-11-11")}]
-        results, files = self.run_mm("rd", entries, "--rueckfragen-per-le")
-        self.assertFalse([f for f in files if f.endswith("_rueckfragen.csv")])
-        self.assertIn("rd_2025-Q4_rueckfragen_LE-A.csv", files)
-        self.assertNotIn("problems", results["rd_2025-Q4"])        # so the xlsx has no Rückfragen of all LEs either
-        results, files = self.run_mm("rd", entries)
-        self.assertIn("rd_2025-Q4_rueckfragen.csv", files)
-        self.assertTrue(results["rd_2025-Q4"]["problems"])
+        runs = []
+        for args in ((), ("--rueckfragen-per-le",)):
+            results, files = self.run_mm("rd", entries, "--min-cell", "1", *args)
+            runs.append((results, files))
+            self.assertEqual("has no effect any more" in self.err.getvalue(), bool(args))
+            self.assertFalse([f for f in files if "rueckfragen" in f])
+            self.assertNotIn("problems", results["rd_2025-Q4"])
+            self.assertEqual(rdt.problems(results["rd_2025-Q4"], rd.P_GFK1_AFTER_SUBMISSION, "LE-A"), 1)
+        self.assertEqual(runs[0][1], runs[1][1])
+        self.assertEqual(runs[0][0]["rd_gesamt"]["rows"], runs[1][0]["rd_gesamt"]["rows"])
+        _, files = self.oncology(3, "--rueckfragen-per-le")
+        self.assertFalse([f for f in files if "rueckfragen" in f])
+
+    def test_no_output_has_a_case_identifier(self):
+        # RD and oncology cases failing plausibility checks, with distinctive patient and episode ids and TANs
+        with tempfile.TemporaryDirectory() as tmp:
+            path, out = os.path.join(tmp, "export.json"), os.path.join(tmp, "out")
+            rdt.secret_export(path)
+            with open(path, encoding="utf-8") as f:
+                export = json.load(f)
+            for i, content in enumerate([dnt.datenkranz("TAN-SECRET-M0", mtb="2025-04-01"),
+                                         dnt.datenkranz("TAN-SECRET-M1", type_="followup")]):
+                export["tables"][0]["rows"].append(
+                    {"site": "LE-A", "useCase": "MTB", "patient": f"PATIENT-SECRET-M{i}", "episodeOfCare": f"EPISODE-SECRET-M{i}",
+                     "tan": f"TAN-SECRET-M{i}", "submittedAt": "2025-03-01T10:00:00", "content": content})
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(export, f)
+            with redirect_stderr(StringIO()):
+                mm.main([path, "--reference-date", "2026-11-01", "--output-dir", out, "--xlsx", "--rueckfragen-per-le"])
+            self.assertEqual(sorted(os.listdir(os.path.join(out, "rd"))),
+                             ["rd_2025-Q1.csv", "rd_2025-Q1.json", "rd_2025-Q1.xlsx", "rd_gesamt.csv", "rd_gesamt.json", "rd_gesamt.xlsx"])
+            self.assertEqual(rdt.identifiers_in(out, rdt.SECRETS), [])
+            with open(os.path.join(out, "dnpm", "dnpm_gesamt.json"), encoding="utf-8") as f:
+                self.assertEqual(dnt.problems(json.load(f), dnt.dm.P_WITHOUT_INITIAL), 1)
 
 
     # every result of the run has the section data_quality of its period and, with --xlsx, its workbook
@@ -191,7 +215,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(self.with_initial(results["dnpm_gesamt"], "LE-B"), 1)
         self.assertEqual({r["section"] for r in results["dnpm_gesamt"]["data_quality"]["rows"]}, {"Metadaten", "Oncology"})
 
-    def test_workbooks_only_with_xlsx_and_without_rueckfragen(self):
+    def test_workbooks_only_with_xlsx_and_without_case_keys(self):
         entries = [{"case": "secret-case", "submittedAt": "2025-11-03T10:00:00", "site": "LE-A",
                     "content": rdt.datenkranz("SECRET-TAN", submitted="2025-11-03", gfk1="2025-11-10", plan_date="2025-11-11")}]
         _, files = self.run_mm("rd", entries)
@@ -262,20 +286,13 @@ class OutputTests(unittest.TestCase):
     def test_a_second_run_into_the_same_directory_is_refused_or_replaces_all(self):
         with tempfile.TemporaryDirectory() as tmp:
             files = self.main(tmp, self.entries(["2025-11-03", "2026-02-03"]))
-            self.assertIn("rd_2025-Q4_rueckfragen.csv", files)
+            self.assertIn("rd_2025-Q4.json", files)
+            # the case list of a version before 12/2026
+            open(os.path.join(tmp, "out", "rd", "rd_2025-Q4_rueckfragen_LE-A.csv"), "w").close()
             with self.assertRaises(SystemExit):
-                self.main(tmp, self.entries(["2026-02-03"]), "--rueckfragen-per-le")
-            files = self.main(tmp, self.entries(["2026-02-03"]), "--rueckfragen-per-le", "--replace")
-            self.assertFalse([f for f in files if "2025-Q4" in f or f.endswith("_rueckfragen.csv")], files)
-            with open(os.path.join(tmp, "out", "rd", "rd_2026-Q1.json"), encoding="utf-8") as f:
-                self.assertNotIn("problems", json.load(f))
-
-    def test_les_with_the_same_file_name_are_refused(self):
-        with self.assertRaises(SystemExit):
-            rd.per_le_paths("m", ["LE A", "LE_A"])
-        with self.assertRaises(SystemExit):
-            dnt.dm.per_le_paths("m", ["le-a", "LE-A"])
-        self.assertEqual(len(rd.per_le_paths("m", ["LE-A", "LE-B"])), 2)
+                self.main(tmp, self.entries(["2026-02-03"]))
+            files = self.main(tmp, self.entries(["2026-02-03"]), "--replace")
+            self.assertFalse([f for f in files if "2025-Q4" in f or "rueckfragen" in f], files)
 
     def test_an_initial_submission_without_date_doesnt_abort_the_run(self):
         entries = self.entries(["2025-11-03", "2026-02-03", "2026-02-04"])

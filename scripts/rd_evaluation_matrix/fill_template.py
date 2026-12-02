@@ -10,9 +10,10 @@ Template layout (sheets "Anzahl" and "Anteil %" with the same rows):
   row 5 header: A key (hidden), B Abschnitt / Kategorie, C Einheit or Bezug, D Gesamt,
                 E onwards one column per Leistungserbringer (filled in from the result)
   from row 6: a header row per section, then one row per value, identified by the key in column A
-Further sheets: "Rückfragen an LE" (cases to clarify, with case keys: only for the respective LE),
-"Hinweise" (notes), and, written on filling, "Gründe je Monat": the reasons for a missing broad consent per month
-of the initial submission and LE (rows that depend on the months of the data, so they aren't template rows).
+Further sheets: "Hinweise" (notes) and, written on filling, "Gründe je Monat": the reasons for a missing broad
+consent per month of the initial submission and LE (rows that depend on the months of the data, so they aren't
+template rows). No case keys or TANs are written: the sheet "Rückfragen an LE" of templates before 12/2026 is removed
+on filling.
 
 The rows are matched by key, so the template may be restyled and reordered, and rows may be
 removed; rows of the result missing in the template are refused.
@@ -30,7 +31,8 @@ import openpyxl
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-COUNTS, PERCENTS, PROBLEMS, NOTES = "Anzahl", "Anteil %", "Rückfragen an LE", "Hinweise"
+COUNTS, PERCENTS, NOTES = "Anzahl", "Anteil %", "Hinweise"
+PROBLEMS = "Rückfragen an LE"    # sheet of templates before 12/2026 (case keys), removed
 REASONS_BY_MONTH = "Gründe je Monat"
 MONTHLY_SECTION = "Broad Consent nicht übermittelt: Grund laut DIP, nach Monat der Erstmeldung"
 
@@ -99,15 +101,6 @@ def new_template(result, path):
         ws.column_dimensions["D"].width = 12
         ws.column_dimensions["E"].width = 12
         ws.freeze_panes = ws.cell(FIRST_ROW, TOTAL_COL)
-
-    ws = wb.create_sheet(PROBLEMS)
-    for col, (text, width) in enumerate((("LE", 20), ("Problem", 45), ("Fall", 45), ("Einreichung (tanC)", 25),
-                                         ("Detail", 100)), 1):
-        cell = ws.cell(1, col, text)
-        cell.font = Font(bold=True, color="FFFFFF")
-        cell.fill = HEADER_FILL
-        ws.column_dimensions[get_column_letter(col)].width = width
-    ws.freeze_panes = "A2"
 
     ws = wb.create_sheet(NOTES)
     ws["A1"] = "Hinweise"
@@ -188,12 +181,8 @@ def fill(wb, result):
     fill_matrix(wb[COUNTS], result, "value")
     fill_matrix(wb[PERCENTS], result, "percent")
 
-    ws = wb[PROBLEMS]
-    if ws.max_row > 1:
-        raise SystemExit(f"sheet '{PROBLEMS}' isn't empty, not a blank template")
-    for p in result.get("problems", []):   # not contained in the oncology JSON
-        ws.append([result["labels"].get(p["le"], p["le"]), p["problem"], p["case"], p["tan"], p["detail"]])
-    ws.auto_filter.ref = f"A1:E{max(ws.max_row, 1)}"
+    if PROBLEMS in wb.sheetnames:
+        wb.remove(wb[PROBLEMS])
 
     ws = wb[NOTES]
     for i, note in enumerate(result["notes"], 2):
@@ -267,7 +256,7 @@ def main(argv=None):
     if wrong:
         raise SystemExit(f"cells not written as expected: {wrong[:5]}")
     print(f"Written: {args.output} ({len(result['rows'])} rows, {len(result['entities']) - 1} LEs, "
-          f"{len(result.get('problems', []))} Rückfragen, {len(result['notes'])} notes)")
+          f"{len(result['notes'])} notes)")
 
 
 if __name__ == "__main__":

@@ -63,8 +63,9 @@ time series blocks come from the data. Unknown matrices get generic key figures.
 
 ## Privacy
 
-- Only aggregates per LE. `problems[]` of the matrices (case keys, TANs) is never read; the Rückfragen of the
-  matrices are shown as counts only.
+- Only aggregates per LE. The matrices no longer write case lists; `problems[]` (case keys, TANs) of result JSONs
+  of versions before 12/2026 is never read. The plausibility checks are shown as counts only (section
+  "Plausibilitätsprüfungen (Anzahl Fälle)", in older results "Rückfragen an LE (…)").
 - Mode `datenkranz` never outputs case keys, patient or episode ids, TANs, local case ids, free text or identifier-like
   fields: paths with a segment like `id`, `*Id`, `tan*`, `tanC`, `patient`, `identifier`, `address*`, `*name`,
   `comment`, `note`, `*text`, `description`, `*remark`, `freeText`, `Freitext`, `Bemerkung` are skipped, and so is

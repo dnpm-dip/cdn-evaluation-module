@@ -706,6 +706,18 @@ class OutputTests(unittest.TestCase):
         headings = {1, 2, 3, 16, 49, 50, 51}
         self.assertEqual({int(l[1]) for l in lines[1:] if l[1]}, set(range(1, 110)) - dropped - headings)
 
+    def test_no_output_has_a_case_identifier(self):
+        rows = [row(submission(f"TAN-SECRET-{i}", date=f"2026-0{1 + i}-01", case=rd_case()), patient=f"PATIENT-SECRET-{i}",
+                    episode=f"EPISODE-SECRET-{i}") for i in range(4)]
+        rows += [row(onco(f"TAN-SECRET-{i}", date="2026-05-01"), patient=f"PATIENT-SECRET-{i}", episode=f"EPISODE-SECRET-{i}")
+                 for i in range(4, 8)]
+        rows.append(row(submission("TAN-SECRET-9", "followup", date="2026-05-02", case=rd_case()), patient="PATIENT-SECRET-9",
+                        episode="EPISODE-SECRET-9"))       # an episode without initial submission
+        files = self.run_main(rows, "--per-quarter", "--per-le")
+        self.assertEqual(list(files), ["out.csv", "out_2026-Q1.csv", "out_2026-Q1_LE-A.csv", "out_2026-Q2.csv",
+                                       "out_2026-Q2_LE-A.csv", "out_LE-A.csv"])
+        self.assertFalse([s for s in ("PATIENT-SECRET", "EPISODE-SECRET", "TAN-SECRET") if s in json.dumps(files)])
+
     def test_per_quarter_and_per_le(self):
         files = self.run_main(self.rows, "--per-quarter", "--per-le")
         self.assertEqual(list(files), ["out.csv", "out_2026-Q1.csv", "out_2026-Q1_LE-A.csv", "out_2026-Q2.csv",

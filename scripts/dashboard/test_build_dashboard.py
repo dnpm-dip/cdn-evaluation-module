@@ -51,44 +51,104 @@ def onko_matrix():
             "notes": ["synthetisch"]}
 
 
-def quality(entities=("Gesamt", "LE-A", "LE-B"), more=0, labels=None):
-    """A small section data_quality in the structure of data_quality_mvh.py (Evaluation.section), every kind of line once;
-    LE-B has no variants (base 0) and no case with both board dates (n = 0)"""
+CASES = "RD-Fälle mit Erstmeldung im Zeitraum"
+HOSTILE = ('</script><img src=x onerror=alert(1)>', '"><b>', "<!--<script>", "-->", "]]>", "<!--")
+
+
+CASES = "RD-Fälle mit Erstmeldung im Zeitraum"
+HOSTILE = ('</script><img src=x onerror=alert(1)>', '"><b>', "<!--<script>", "-->", "]]>", "<!--")
+
+
+def quality(entities=("Gesamt", "LE-A", "LE-B"), more=0, labels=None, changes=True, suppressed=False):
+    """
+    A small section data_quality as data_quality_mvh.py writes it (Evaluation.section, format 2), with every kind of
+    line: values in and not in the schema, the pooled rare values, the special lines, changes, episodes, types, fill
+    rates (per unit and per case), distributions with and without "mindestens 1"/"Summe", period, not available.
+    LE-B has no variants (base 0) and no case with both board dates (n = 0). changes=False: a period without
+    corrections; suppressed=True: "<5" in the line by diagnosis code, as rd_evaluation_matrix.py writes it.
+    """
     c = lambda value, base: {"value": value, "base": base, "percent": round(100 * value / base, 1) if base else None}
     s = lambda value, n: {"value": value, "base": n, "percent": None}
+    a, b = 40 + more, 7
     rows = []
 
-    def add(i, sheet_row, section, content, name, kind, item, cells, level="Fall", base="RD-Fälle mit Erstmeldung im Zeitraum", unit="Anzahl",
-            schema=None, fields="", query="Auswertung (Enum)", note=""):
-        rows.append({"key": f"{i}|{level}|{item}", "sheet_row": sheet_row, "section": section, "content": content, "name": name, "query": query,
-                     "fields": fields, "kind": kind, "level": level, "base_label": base, "item": item, "unit": unit, "in_schema": schema,
-                     "by_diagnosis_code": False, "values": dict(zip(entities, cells)) if cells else None, "note": note})
+    def add(sheet_row, section, content, name, kind, item, cells, fields=(), n=1, level="Fall", base=CASES, unit="Anzahl", query="Auswertung (Enum)",
+            note="", by_code=False, **marks):
+        query_id = f"{sheet_row}.{kind}.{fields[0] if fields else '-'}" + (f"#{n}" if n > 1 else "")
+        rows.append({"key": f"{query_id}|{level}|{item}", "query_id": query_id, "sheet_row": sheet_row, "section": section, "content": content, "name": name,
+                     "query": query, "fields": list(fields), "kind": kind, "level": level, "base_label": base, "item": item, "unit": unit, "in_schema": None,
+                     "special": None, "stat": None, "per_case": False, **marks, "by_diagnosis_code": by_code,
+                     "values": dict(zip(entities, cells)) if cells else None, "note": note})
 
-    add(0, 5, "Metadaten", "Datum", "submission:date", "period", "gesamt", None, level="", base="", unit="", fields="metaData.submission.date",
+    le = ("Metadaten", "ID des Leistungserbringers", "submission:submitterId", "episodes")
+    add(4, *le, "mit Erstmeldung (ausgewertet)", (c(a + b, a + b + 1), c(a, a + 1), c(b, b)), ["metaData.submission.submitterId"], base="Episoden im Zeitraum", in_schema=True)
+    add(4, *le, "ohne Erstmeldung (nicht ausgewertet)", (c(1, a + b + 1), c(1, a + 1), c(0, b)), ["metaData.submission.submitterId"], base="Episoden im Zeitraum", in_schema=True)
+    add(5, "Metadaten", "Datum", "submission:date", "period", "gesamt", None, ["metaData.submission.date"], level="", base="", unit="",
         query="nein (legt den Zeitraum fest)", note="Anfang bis Ende (exklusiv)")
-    a, b = 40 + more, 7
+    types = ("Metadaten", "Submission", "type:initial/correction", "types")
+    add(6, *types, "initial", (c(a + b, a + b + 4), c(a, a + 4), c(b, b)), ["metaData.submission.type"], level="Einreichung", base="Einreichungen im Zeitraum", in_schema=True)
+    add(6, *types, "correction", (c(4, a + b + 4), c(4, a + 4), c(0, b)), ["metaData.submission.type"], level="Einreichung", base="Einreichungen im Zeitraum", in_schema=True)
+    changed = ("Metadaten", "Submission", "type:correction/(addition)", "changes")
+    unit = {"level": "Einreichung", "base": "Korrekturen und Ergänzungen im Zeitraum", "query": "veränderte Felder: Häufigkeit"}
+    if changes:
+        add(7, *changed, "case.diagnosisRd.phenotypes[].code", (c(2, 4), c(2, 4), c(0, 0)), **unit)
+        add(7, *changed, "(keine Änderung)", (c(1, 4), c(1, 4), c(0, 0)), special="no_change", **unit)
+        add(7, *changed, "(keine vorherige Submission im Export)", (c(1, 4), c(1, 4), c(0, 0)), special="no_previous", **unit)
+    else:
+        add(7, *changed, "(keine Korrekturen/Ergänzungen im Zeitraum)", (c(0, 0), c(0, 0), c(0, 0)), special="no_changes", **unit)
+    board = ("Metadaten", "Board Decision", "Zeitspanne Board 1 bis Board 2 (Tage)", "distribution")      # a duration: statistics only
+    for item, stat, total in (("Mittelwert", "mean", 116.47), ("Median", "median", 117), ("1. Quartil", "q1", 87.5), ("3. Quartil", "q3", 145.5),
+                              ("Minimum", "min", 15), ("Maximum", "max", 236 + more)):
+        add(15, *board, item, (s(total, 30), s(total, 30), s(None, 0)), ["metaData.molecularBoardDecisionDate", "plan.carePlanRd.molecularBoardDecisionDate"],
+            base="Fälle mit beiden Daten", unit="Statistik", query="Histogramm", stat=stat)
+    add(18, "RD Case", "diagnosisRd", "Klasse ohne Werteliste", "enum", "früh", (c(a, a + b), c(a, a), c(0, b)), ["case.diagnosisRd.onsetClass"])    # no schema list
     extent = ("RD Case", "diagnosisRd", "Diagnostic Extent", "enum")
-    add(1, 19, *extent, "trioGenome", (c(20 + more, a + b), c(18 + more, a), c(2, b)), schema=True, fields="case.diagnosisRd.diagnosticExtent")
-    add(1, 19, *extent, "singleGenome", (c(0, a + b), c(0, a), c(0, b)), schema=True, fields="case.diagnosisRd.diagnosticExtent")
-    add(1, 19, *extent, "Trio (alt)", (c(22, a + b), c(21, a), c(1, b)), schema=False, fields="case.diagnosisRd.diagnosticExtent")
-    add(1, 19, *extent, "(fehlt)", (c(5, a + b), c(1, a), c(4, b)), fields="case.diagnosisRd.diagnosticExtent")
+    for item, cells, marks in (
+            ("trioGenome", (c(20 + more, a + b), c(18 + more, a), c(2, b)), {"in_schema": True}),
+            ("singleGenome", (c(0, a + b), c(0, a), c(0, b)), {"in_schema": True}),
+            ("Trio (alt)", (c(10, a + b), c(10, a), c(0, b)), {"in_schema": False}),
+            ("(andere Werte, jeweils weniger als 3-mal)", (c(3, a + b), c(2, a), c(1, b)), {"in_schema": False, "special": "other"}),
+            ("(leere Liste)", (c(2, a + b), c(2, a), c(0, b)), {"special": "empty_list"}),
+            ("(kein einfacher Wert)", (c(4, a + b), c(4, a), c(0, b)), {"special": "not_simple"}),
+            ("(nicht auswertbar)", (c(3, a + b), c(3, a), c(0, b)), {"special": "not_readable"}),
+            ("(fehlt)", (c(5, a + b), c(1, a), c(4, b)), {"special": "missing"})):
+        add(19, *extent, item, cells, ["case.diagnosisRd.diagnosticExtent"], **marks)
+    code = ("RD Case", "diagnosisRd")           # two queries of one sheet row, kind and first path: the second one is "#2"
+    add(23, *code, "no matching code exists", "enum", "true", (c(30, a + b), c(28, a), c(2, b)), ["case.diagnosisRd.noMatchingCodeExists"], in_schema=True)
+    hidden = {"value": "<5", "base": "<5", "percent": None}
+    add(23, *code, "no matching code exists, ohne Orpha-Code", "enum", "true", (c(9, 12), {"value": "<5", "base": 9, "percent": None} if suppressed else c(4, 9),
+                                                                                hidden if suppressed else c(2, 3)),
+        ["case.diagnosisRd.noMatchingCodeExists", "case.diagnosisRd.diagnoses[].system"], n=2, base="RD-Fälle ohne Orpha-Code", by_code=True, in_schema=True)
+    add(23, *code, "no matching code exists, ohne Orpha-Code", "enum", "false", (c(3, 12), c(3, 9), {"value": 0, "base": "<5", "percent": None} if suppressed else c(0, 3)),
+        ["case.diagnosisRd.noMatchingCodeExists", "case.diagnosisRd.diagnoses[].system"], n=2, base="RD-Fälle ohne Orpha-Code", by_code=True, in_schema=True)
+    variants = ("RD Case", "Molecular Report", "Varianten je Fall", "distribution")      # a count per unit: also "mindestens 1" and "Summe"
+    add(28, *variants, "mindestens 1", (c(8, a + b), c(8, a), c(0, b)), ["molecular.smallVariants[]"], query="Anzahl", stat="at_least_one")
+    add(28, *variants, "Summe", (s(12 + more, a + b), s(12 + more, a), s(0, b)), ["molecular.smallVariants[]"], unit="Summe", query="Anzahl", stat="sum")
+    add(28, *variants, "Median", (s(0, a + b), s(0, a), s(0, b)), ["molecular.smallVariants[]"], unit="Statistik", query="Anzahl", stat="median")
     genes = ("RD Case", "Molecular Report", "Genes Code", "fill")
-    add(2, 29, *genes, "Eingabe", (c(9 + more, 12 + more), c(9 + more, 12 + more), c(0, 0)), level="Variante", base="Varianten",
-        fields="molecular.smallVariants[].genes, molecular.copyNumberVariants[].genes", query="wie häufig werden Angaben gemacht?")
-    add(2, 29, *genes, "Eingabe in mindestens einem Eintrag", (c(6, 8), c(6, 8), c(0, 0)), base="Fälle, die Varianten haben",
-        fields="molecular.smallVariants[].genes, molecular.copyNumberVariants[].genes", query="wie häufig werden Angaben gemacht?")
-    board = ("Metadaten", "Board Decision", "Zeitspanne Board 1 bis Board 2 (Tage)", "distribution")
-    for item, total, le_a in (("Mittelwert", 116.47, 116.47), ("Median", 117, 117), ("1. Quartil", 87.5, 87.5), ("3. Quartil", 145.5, 145.5),
-                              ("Minimum", 15, 15), ("Maximum", 236 + more, 236 + more)):
-        add(3, 15, *board, item, (s(total, 30), s(le_a, 30), s(None, 0)), base="Fälle mit beiden Daten", unit="Statistik", query="Histogramm")
-    variants = ("RD Case", "Molecular Report", "Varianten je Fall", "distribution")
-    add(4, 28, *variants, "mindestens 1", (c(8, a + b), c(8, a), c(0, b)), query="Anzahl")
-    add(4, 28, *variants, "Summe", (s(12 + more, a + b), s(12 + more, a), s(0, b)), unit="Summe", query="Anzahl")
-    add(4, 28, *variants, "Median", (s(0, a + b), s(0, a), s(0, b)), unit="Statistik", query="Anzahl")
-    add(5, 52, "RD Case", "diagnosisRd", "konsistent mit Follow-up?", "not-available", "nicht verfügbar", None, level="", base="", unit="",
-        query="(Konsistent mit Follow up?)", note="nicht berechenbar")
-    return {"sheet": "Abfragen.xlsx, Blatt Datenqualität_KDK", "entities": list(entities), "labels": labels or {e: e for e in entities}, "rows": rows,
+    paths = ["molecular.smallVariants[].genes", "molecular.copyNumberVariants[].genes"]
+    add(29, *genes, "Eingabe", (c(9 + more, 12 + more), c(9 + more, 12 + more), c(0, 0)), paths, level="Variante", base="Varianten", query="wie häufig?")
+    add(29, *genes, "Eingabe in mindestens einem Eintrag", (c(6, 8), c(6, 8), c(0, 0)), paths, base="Fälle, die Varianten haben", query="wie häufig?", per_case=True)
+    add(52, "RD Case", "diagnosisRd", "konsistent mit Follow-up?", "not-available", "nicht verfügbar", None, level="", base="", unit="",
+        query="(Konsistent mit Follow up?)", note="nicht berechenbar", special="not_available")
+    return {"format": 2, "sheet": "Abfragen.xlsx, Blatt Datenqualität_KDK", "entities": list(entities), "labels": labels or {e: e for e in entities}, "rows": rows,
             "notes": ["Gezählt werden Fälle, nicht Einreichungen.", "Jede Zahl mit Bezug."]}
+
+
+def format_1(section):
+    """The same section as data_quality_mvh.py wrote it before "format": 2: no format, query_id, stat, special, per_case;
+    the paths as one string; the key from the number of the field; in_schema null for every special line"""
+    numbers, rows = {}, []
+    for r in section["rows"]:
+        i = numbers.setdefault(r["query_id"], len(numbers))
+        old = {k: v for k, v in r.items() if k not in ("query_id", "stat", "special", "per_case")}
+        rows.append(old | {"key": f"{i}|{r['level']}|{r['item']}", "fields": ", ".join(r["fields"]), "in_schema": None if r["special"] else r["in_schema"]})
+    return {k: v for k, v in section.items() if k != "format"} | {"rows": rows}
+
+
+def line(section, query_id, item, level=None):
+    """A line of a section by query, item and, where a query has two levels, level"""
+    return next(r for r in section["rows"] if r["key"].startswith(query_id + "|") and r["item"] == item and level in (None, r["level"]))
 
 
 def page_values(html):
@@ -342,7 +402,8 @@ class Review20261126Tests(Base):
 class DataQualityTests(Base):
     """The view "Datenqualität": the section data_quality of the results (data_quality_mvh.py), per source as it is"""
 
-    HOSTILE = ('</script><img src=x onerror=alert(1)>', '"><b>')
+    EXTENT, GENES, BOARD = "19.enum.case.diagnosisRd.diagnosticExtent", "29.fill.molecular.smallVariants[].genes", "15.distribution.metaData.molecularBoardDecisionDate"
+    TABLES = ("dq_quelle", "dq_le", "dq_abfrage", "dq_zeile", "dq_wert")
 
     def cells(self, db, zr="gesamt", ds=None):
         """The embedded cells of a source: {line key: {entity: (value, base, percent)}}"""
@@ -358,6 +419,14 @@ class DataQualityTests(Base):
     def expected(self, section):
         return {r["key"]: {e: (v["value"], v["base"], v["percent"]) for e, v in r["values"].items()} for r in section["rows"] if r["values"]}
 
+    def marks(self, db):
+        """What the page knows of each line: (kind, item, special, stat, per case, in schema, by diagnosis code)"""
+        return db.execute("SELECT a.art, z.auspraegung, z.sonderfall, z.statistik, z.je_fall, z.im_schema, z.nach_diagnosecode FROM dq_zeile z "
+                          "JOIN dq_abfrage a USING (abfrage) ORDER BY z.nr").fetchall()
+
+    def view_data(self, db):
+        return {t: db.execute(f"SELECT * FROM {t} ORDER BY 1, 2, 3, 4").fetchall() for t in self.TABLES}
+
     def all_text(self, db):
         return " ".join(str(x) for (t,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'") for row in db.execute(f"SELECT * FROM {t}") for x in row)
 
@@ -371,20 +440,87 @@ class DataQualityTests(Base):
             self.assertEqual(db.execute("SELECT blatt, hinweise FROM dq_quelle").fetchall(),
                              [(section["sheet"], json.dumps(section["notes"], ensure_ascii=False))])
             self.assertEqual(db.execute("SELECT le FROM dq_le ORDER BY spalte").fetchall(), [("Gesamt",), ("LE-A",), ("LE-B",)])
-            # one query per (sheet row, name, kind) with section, content, paths; its lines keep level, base label, item, unit
-            self.assertEqual(db.execute("SELECT blattzeile, bereich, inhalt, name, art, felder FROM dq_abfrage WHERE blattzeile = 19").fetchall(),
-                             [(19, "RD Case", "diagnosisRd", "Diagnostic Extent", "enum", "case.diagnosisRd.diagnosticExtent")])
-            self.assertEqual(db.execute("SELECT COUNT(*) FROM dq_abfrage").fetchone()[0], 6)
-            lines = db.execute("SELECT z.auspraegung, z.im_schema, z.ebene, z.bezug, z.einheit FROM dq_zeile z JOIN dq_abfrage a USING (abfrage) "
-                               "WHERE a.blattzeile = 19 ORDER BY z.nr").fetchall()
-            self.assertEqual([(i, k) for i, k, *_ in lines], [("trioGenome", 1), ("singleGenome", 1), ("Trio (alt)", 0), ("(fehlt)", None)])
-            self.assertEqual(set(lines[0][2:]), {"Fall", "RD-Fälle mit Erstmeldung im Zeitraum", "Anzahl"})
-            # lines without numbers (period, not-available): item and note, no cells
+            # one query per query_id with sheet row, section, content, paths (a list); its lines keep level, base label, item, unit
+            self.assertEqual(db.execute("SELECT kennung, blattzeile, bereich, inhalt, name, art, felder FROM dq_abfrage WHERE blattzeile = 19").fetchall(),
+                             [(self.EXTENT, 19, "RD Case", "diagnosisRd", "Diagnostic Extent", "enum", '["case.diagnosisRd.diagnosticExtent"]')])
+            self.assertEqual([r[0] for r in db.execute("SELECT kennung FROM dq_abfrage ORDER BY abfrage")], list(dict.fromkeys(r["query_id"] for r in section["rows"])))
+            self.assertEqual(db.execute("SELECT felder FROM dq_abfrage WHERE blattzeile = 29").fetchone()[0],
+                             '["molecular.smallVariants[].genes", "molecular.copyNumberVariants[].genes"]')
+            lines = db.execute("SELECT z.ebene, z.bezug, z.einheit FROM dq_zeile z JOIN dq_abfrage a USING (abfrage) WHERE a.blattzeile = 19").fetchall()
+            self.assertEqual(set(lines), {("Fall", CASES, "Anzahl")})
+            # lines without numbers (period, not available): item and note, no cells
             self.assertEqual(db.execute("SELECT z.auspraegung, z.hinweis, (SELECT COUNT(*) FROM dq_wert w WHERE w.nr = z.nr) FROM dq_zeile z "
                                         "JOIN dq_abfrage a USING (abfrage) WHERE a.art IN ('period', 'not-available') ORDER BY z.nr").fetchall(),
                              [("gesamt", "Anfang bis Ende (exklusiv)", 0), ("nicht verfügbar", "nicht berechenbar", 0)])
             # statistics keep their decimals
-            self.assertEqual(self.cells(db)["3|Fall|Mittelwert"]["Gesamt"], (116.47, 30, None))
+            self.assertEqual(self.cells(db)[f"{self.BOARD}|Fall|Mittelwert"]["Gesamt"], (116.47, 30, None))
+
+    LINES = [      # every kind of line of quality(): (kind, item, special, stat, per case, in schema, by diagnosis code)
+        ("episodes", "mit Erstmeldung (ausgewertet)", None, None, 0, 1, 0), ("episodes", "ohne Erstmeldung (nicht ausgewertet)", None, None, 0, 1, 0),
+        ("period", "gesamt", None, None, 0, None, 0),
+        ("types", "initial", None, None, 0, 1, 0), ("types", "correction", None, None, 0, 1, 0),
+        ("changes", "case.diagnosisRd.phenotypes[].code", None, None, 0, None, 0), ("changes", "(keine Änderung)", "no_change", None, 0, None, 0),
+        ("changes", "(keine vorherige Submission im Export)", "no_previous", None, 0, None, 0),
+        ("distribution", "Mittelwert", None, "mean", 0, None, 0), ("distribution", "Median", None, "median", 0, None, 0),
+        ("distribution", "1. Quartil", None, "q1", 0, None, 0), ("distribution", "3. Quartil", None, "q3", 0, None, 0),
+        ("distribution", "Minimum", None, "min", 0, None, 0), ("distribution", "Maximum", None, "max", 0, None, 0),
+        ("enum", "früh", None, None, 0, None, 0),                                 # a field without a list of values
+        ("enum", "trioGenome", None, None, 0, 1, 0), ("enum", "singleGenome", None, None, 0, 1, 0), ("enum", "Trio (alt)", None, None, 0, 0, 0),
+        ("enum", "(andere Werte, jeweils weniger als 3-mal)", "other", None, 0, 0, 0), ("enum", "(leere Liste)", "empty_list", None, 0, None, 0),
+        ("enum", "(kein einfacher Wert)", "not_simple", None, 0, None, 0), ("enum", "(nicht auswertbar)", "not_readable", None, 0, None, 0),
+        ("enum", "(fehlt)", "missing", None, 0, None, 0),
+        ("enum", "true", None, None, 0, 1, 0), ("enum", "true", None, None, 0, 1, 1), ("enum", "false", None, None, 0, 1, 1),
+        ("distribution", "mindestens 1", None, "at_least_one", 0, None, 0), ("distribution", "Summe", None, "sum", 0, None, 0),
+        ("distribution", "Median", None, "median", 0, None, 0),
+        ("fill", "Eingabe", None, None, 0, None, 0), ("fill", "Eingabe in mindestens einem Eintrag", None, None, 1, None, 0),
+        ("not-available", "nicht verfügbar", "not_available", None, 0, None, 0)]
+
+    def test_format_2_is_read_by_its_keys(self):
+        _, db = self.build("--mode", "rd", self.write("rd.json", matrix() | {"data_quality": quality()}))
+        self.assertEqual(self.marks(db), self.LINES)
+        _, db = self.build("--mode", "rd", self.write("none.json", matrix() | {"data_quality": quality(changes=False)}))
+        self.assertIn(("changes", "(keine Korrekturen/Ergänzungen im Zeitraum)", "no_changes", None, 0, None, 0), self.marks(db))
+        # the keys say what a line is, not its text: other texts keep their marks, and a value that reads like a special line is a value
+        section = quality()
+        for item, new in (("(fehlt)", "ohne Angabe"), ("(andere Werte, jeweils weniger als 3-mal)", "Sonstige"), ("Median", "Zentralwert"),
+                          ("mindestens 1", "eine oder mehr"), ("Eingabe in mindestens einem Eintrag", "je Fall"), ("nicht verfügbar", "n. v."),
+                          ("Trio (alt)", "(fehlt)"), ("früh", "Median")):
+            for r in section["rows"]:
+                r["item"] = new if r["item"] == item else r["item"]
+        _, db = self.build("--mode", "rd", self.write("texts.json", matrix() | {"data_quality": section}))
+        renamed = {"(fehlt)": "ohne Angabe", "(andere Werte, jeweils weniger als 3-mal)": "Sonstige", "Median": "Zentralwert", "mindestens 1": "eine oder mehr",
+                   "Eingabe in mindestens einem Eintrag": "je Fall", "nicht verfügbar": "n. v.", "Trio (alt)": "(fehlt)", "früh": "Median"}
+        self.assertEqual(self.marks(db), [(k, renamed.get(i, i), *rest) for k, i, *rest in self.LINES])
+
+    def test_format_1_is_brought_into_the_same_shape(self):
+        # the section as the script wrote it before "format": 2: the marks come from the item texts, the paths from the string, the id from row, kind, first path
+        for options in ({}, {"changes": False}, {"suppressed": True}, {"more": 3, "entities": ("Gesamt", "LE-A")}):
+            new, old = quality(**options), format_1(quality(**options))
+            self.assertNotIn("format", old)
+            self.assertEqual({type(r["fields"]) for r in old["rows"]}, {str})
+            self.assertFalse({"query_id", "stat", "special", "per_case"} & set(old["rows"][0]))
+            _, db_new = self.build("--mode", "rd", self.write("new.json", matrix() | {"data_quality": new}))
+            _, db_old = self.build("--mode", "rd", self.write("old.json", matrix() | {"data_quality": old}))
+            want, got = self.view_data(db_new), self.view_data(db_old)
+            for table in self.TABLES:                                             # the same embedded view data from both formats
+                self.assertEqual(got[table], want[table], (table, options))
+            self.assertEqual(self.cells(db_old), self.expected(new))
+        _, db = self.build("--mode", "rd", self.write("old.json", matrix() | {"data_quality": format_1(quality())}))
+        self.assertEqual(self.marks(db), self.LINES)
+        self.assertEqual([r[0] for r in db.execute("SELECT kennung FROM dq_abfrage WHERE blattzeile = 23 ORDER BY abfrage")],
+                         ["23.enum.case.diagnosisRd.noMatchingCodeExists", "23.enum.case.diagnosisRd.noMatchingCodeExists#2"])
+        self.assertEqual(db.execute("SELECT kennung, felder FROM dq_abfrage WHERE blattzeile = 7").fetchall(), [("7.changes.-", "[]")])
+        # the function itself: format 1 normalised equals format 2 normalised
+        self.assertEqual(bd.normalise_quality(format_1(quality(suppressed=True))), bd.normalise_quality(quality(suppressed=True)))
+        self.assertEqual([{k: r[k] for k in ("key", "query_id", "fields", "stat", "special", "per_case", "in_schema")} for r in bd.normalise_quality(quality())],
+                         [{k: r[k] for k in ("key", "query_id", "fields", "stat", "special", "per_case", "in_schema")} for r in quality()["rows"]])
+        # in format 1 a text that is special in one kind of line is none in another (a statistic's name as an enum value, a special text in a fill rate)
+        old = format_1(quality())
+        for item, new in (("trioGenome", "Median"), ("Eingabe", "(fehlt)")):
+            next(r for r in old["rows"] if r["item"] == item)["item"] = new
+        rows = bd.normalise_quality(old)
+        self.assertEqual([(r["stat"], r["special"]) for r in rows if r["item"] == "Median" and r["kind"] == "enum"], [(None, None)])
+        self.assertEqual([(r["stat"], r["special"], r["per_case"]) for r in rows if r["item"] == "(fehlt)" and r["kind"] == "fill"], [(None, None, False)])
 
     def test_old_result_without_section_has_no_view(self):
         for mode, d in (("rd", matrix()), ("onko", onko_matrix())):
@@ -392,7 +528,7 @@ class DataQualityTests(Base):
             self.assertNotIn(bd.NAV_QUALITY, html)
             self.assertNotIn('data-v="dq"', html)
             self.assertNotIn("{{NAV_DQ}}", html)
-            for table in ("dq_quelle", "dq_le", "dq_abfrage", "dq_zeile", "dq_wert"):
+            for table in self.TABLES:
                 self.assertEqual(db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 0, table)
         html, db = self.build("--mode", "rd", self.write("empty.json", matrix() | {"data_quality": {"entities": ["Gesamt"], "rows": []}}))
         self.assertNotIn(bd.NAV_QUALITY, html)
@@ -402,21 +538,22 @@ class DataQualityTests(Base):
 
     def test_each_period_and_data_state_has_its_own_section(self):
         q4 = ("Gesamt", "LE-A")                                                   # a quarter can have fewer LEs
-        sections = {"gesamt": quality(more=7), "2025-q4": quality(entities=q4, more=1), "2026-q1": quality(more=3)}
+        sections = {"gesamt": quality(more=7), "2025-q4": format_1(quality(entities=q4, more=1)), "2026-q1": quality(more=3, changes=False)}
         total = self.write("total.json", matrix() | {"data_quality": sections["gesamt"]})
-        a = self.write("q4.json", matrix(period="01.10.2025 - 31.12.2025") | {"data_quality": sections["2025-q4"]})
+        a = self.write("q4.json", matrix(period="01.10.2025 - 31.12.2025") | {"data_quality": sections["2025-q4"]})        # an older file, format 1
         b = self.write("q1.json", matrix(period="01.01.2026 - 31.03.2026") | {"data_quality": sections["2026-q1"]})
         html, db = self.build("--mode", "rd", f"Gesamt={total}", f"2025-Q4={a}", f"2026-Q1={b}")
         self.assertIn(bd.NAV_QUALITY, html)
         self.assertEqual([r[0] for r in db.execute("SELECT zeitraum FROM zeitraum ORDER BY reihenfolge")], list(sections))
         self.assertEqual({r[0] for r in db.execute("SELECT zeitraum FROM dq_quelle")}, set(sections))
+        sections["2025-q4"] = quality(entities=q4, more=1)                        # the keys of format 2
         for zr, section in sections.items():
             self.assertEqual(self.cells(db, zr), self.expected(section), zr)
-        self.assertEqual(self.cells(db, "gesamt")["1|Fall|trioGenome"]["LE-A"], (25, 47, 53.2))
-        self.assertEqual(self.cells(db, "2025-q4")["1|Fall|trioGenome"]["LE-A"], (19, 41, 46.3))
+        self.assertEqual(self.cells(db, "gesamt")[f"{self.EXTENT}|Fall|trioGenome"]["LE-A"], (25, 47, 53.2))
+        self.assertEqual(self.cells(db, "2025-q4")[f"{self.EXTENT}|Fall|trioGenome"]["LE-A"], (19, 41, 46.3))
         self.assertEqual(db.execute("SELECT le FROM dq_le WHERE zeitraum = '2025-q4' ORDER BY spalte").fetchall(), [("Gesamt",), ("LE-A",)])
-        # the same query of the sheet has one id in every source (the address of the view stays valid when the period is switched)
-        self.assertEqual(db.execute("SELECT COUNT(*) FROM dq_abfrage").fetchone()[0], 6)
+        # the same query of the sheet has one id in every source, whatever the format (the address of the view stays valid when the period is switched)
+        self.assertEqual(db.execute("SELECT COUNT(*), COUNT(DISTINCT kennung) FROM dq_abfrage").fetchone(), (12, 12))
         self.assertEqual(db.execute("SELECT COUNT(DISTINCT z.zeitraum) FROM dq_zeile z JOIN dq_abfrage a USING (abfrage) WHERE a.blattzeile = 29").fetchone()[0], 3)
         # two data states of one period: each keeps its section
         old = self.write("old.json", matrix(reference="2026-03-01") | {"data_quality": quality(more=1)})
@@ -424,6 +561,36 @@ class DataQualityTests(Base):
         _, db = self.build("--mode", "rd", old, new)
         self.assertEqual(self.cells(db, ds="2026-03-01"), self.expected(quality(more=1)))
         self.assertEqual(self.cells(db, ds="2026-04-01"), self.expected(quality(more=2)))
+        # a query whose texts differ between two sources is kept with both texts, under the same query_id
+        other = quality(more=2)
+        for r in other["rows"]:
+            r["name"] = r["name"].replace("Diagnostic Extent", "Diagnostic extent (neu)")
+        newer = self.write("newer.json", matrix(reference="2026-04-01") | {"data_quality": other})
+        _, db = self.build("--mode", "rd", old, newer)
+        self.assertEqual(db.execute("SELECT name FROM dq_abfrage WHERE kennung = ? ORDER BY abfrage", [self.EXTENT]).fetchall(),
+                         [("Diagnostic extent (neu)",), ("Diagnostic Extent",)])
+
+    def test_a_query_is_addressed_by_its_query_id(self):
+        # the page's address of a query is #dq/<query_id>: one query per id in every source, the same id in every source and format
+        paths = [self.write("total.json", matrix() | {"data_quality": quality(more=2)}),
+                 self.write("q4.json", matrix(period="01.10.2025 - 31.12.2025") | {"data_quality": format_1(quality(changes=False))}),
+                 self.write("q1.json", matrix(period="01.01.2026 - 31.03.2026") | {"data_quality": quality(suppressed=True)})]
+        _, db = self.build("--mode", "rd", f"Gesamt={paths[0]}", f"2025-Q4={paths[1]}", f"2026-Q1={paths[2]}")
+        ids = list(dict.fromkeys(r["query_id"] for r in quality()["rows"]))
+        self.assertIn("23.enum.case.diagnosisRd.noMatchingCodeExists#2", ids)
+        for zr in ("gesamt", "2025-q4", "2026-q1"):
+            got = [r[0] for r in db.execute("SELECT a.kennung FROM dq_zeile z JOIN dq_abfrage a USING (abfrage) WHERE z.zeitraum = ? "
+                                            "GROUP BY a.abfrage ORDER BY MIN(z.nr)", [zr])]
+            self.assertEqual(got, ids, zr)
+        # lines of one query_id whose texts differ (not written by the script) stay one query, with the texts of the first line
+        odd = quality()
+        line(odd, self.EXTENT, "(fehlt)")["name"] = "Diagnostic Extent, anders geschrieben"
+        _, db = self.build("--mode", "rd", self.write("odd.json", matrix() | {"data_quality": odd}))
+        self.assertEqual(db.execute("SELECT name FROM dq_abfrage WHERE kennung = ?", [self.EXTENT]).fetchall(), [("Diagnostic Extent",)])
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM dq_zeile z JOIN dq_abfrage a USING (abfrage) WHERE a.kennung = ?", [self.EXTENT]).fetchone()[0], 8)
+        template = bd.TEMPLATE.read_text(encoding="utf-8")
+        self.assertIn('const dqPfad = (a) => "dq/" + encodeURIComponent(a.kennung);', template)
+        self.assertNotIn('ln("dq/" + a.id)', template)
 
     def test_sources_with_and_without_section(self):
         total = self.write("total.json", matrix() | {"data_quality": quality()})
@@ -442,37 +609,78 @@ class DataQualityTests(Base):
         self.assertEqual(db.execute("SELECT datenstand, zeitraum FROM dq_quelle").fetchall(), [("2026-04-01", "gesamt")])
 
     def test_hostile_strings_stay_data(self):
-        script, quote = self.HOSTILE
-        section = quality(labels={"Gesamt": "Gesamt", "LE-A": script, "LE-B": quote})
-        section["rows"][1]["item"], section["rows"][3]["item"] = script, quote     # enum values come from the exported data (3: not in the schema)
-        section["rows"][1]["key"], section["rows"][3]["key"] = f"1|Fall|{script}", f"1|Fall|{quote}"
-        section["rows"][5]["name"] = section["rows"][6]["name"] = script
-        section["rows"][5]["fields"] = section["rows"][6]["fields"] = quote + "<!--<script>"
-        section["notes"].append(script + "<!--")
-        section["sheet"] = quote + script
-        d = matrix() | {"data_quality": section, "labels": {"Gesamt": "Gesamt", "LE-A": script, "LE-B": quote}}
-        html, db = self.build("--mode", "rd", self.write("rd.json", d))
-        # nothing of it is in the markup of the page: the database is base64, the page inserts its texts as text nodes
-        for bad in ("<img", "onerror", '"><b>', "<!--<script>", "alert(1)"):
-            self.assertNotIn(bad, html)
-        self.assertEqual(html.count("</script>"), html.count("<script"))
-        self.assertEqual(len(re.findall(r"<script\b", html)), 4)                 # the database, sql.js, the builder's values, the page
-        self.assertEqual(db.execute("SELECT auspraegung, im_schema FROM dq_zeile WHERE im_schema IS NOT NULL ORDER BY nr").fetchall(),
-                         [(script, 1), ("singleGenome", 1), (quote, 0)])
-        self.assertEqual(db.execute("SELECT bezeichnung FROM dq_le ORDER BY spalte").fetchall(), [("Gesamt",), (script,), (quote,)])
-        self.assertEqual(db.execute("SELECT name FROM le ORDER BY kuerzel").fetchall(), [(script,), (quote,)])
-        self.assertEqual(db.execute("SELECT name, felder FROM dq_abfrage WHERE blattzeile = 29").fetchall(), [(script, quote + "<!--<script>")])
-        self.assertEqual(self.cells(db)[f"1|Fall|{script}"]["LE-A"], (18, 40, 45.0))
+        script, quote, comment = HOSTILE[:3]
+        for make in (lambda s: s, format_1):
+            section = quality(labels={"Gesamt": "Gesamt", "LE-A": script, "LE-B": quote})
+            trio, alt, fill = line(section, self.EXTENT, "trioGenome"), line(section, self.EXTENT, "Trio (alt)"), [r for r in section["rows"] if r["kind"] == "fill"]
+            trio["item"], alt["item"] = script, quote                             # enum values come from the exported data (the second: not in the schema)
+            trio["key"], alt["key"] = f"{self.EXTENT}|Fall|{script}", f"{self.EXTENT}|Fall|{quote}"
+            for r in fill:
+                r["name"], r["fields"] = script, [quote + comment, "molecular.x"]
+            section["notes"].append(script + "<!--")
+            section["sheet"] = quote + script
+            d = matrix() | {"data_quality": make(section), "labels": {"Gesamt": "Gesamt", "LE-A": script, "LE-B": quote}}
+            html, db = self.build("--mode", "rd", self.write("rd.json", d))
+            # nothing of it is in the markup of the page: the database is base64, the page inserts its texts as text nodes
+            for bad in ("<img", "onerror", '"><b>', "<!--<script>", "alert(1)"):
+                self.assertNotIn(bad, html)
+            self.assertEqual(html.count("</script>"), html.count("<script"))
+            self.assertEqual(len(re.findall(r"<script\b", html)), 4)             # the database, sql.js, the builder's values, the page
+            self.assertEqual(db.execute("SELECT z.auspraegung, z.im_schema FROM dq_zeile z JOIN dq_abfrage a USING (abfrage) "
+                                        "WHERE a.kennung = ? AND z.sonderfall IS NULL ORDER BY z.nr", [self.EXTENT]).fetchall(),
+                             [(script, 1), ("singleGenome", 1), (quote, 0)])
+            self.assertEqual(db.execute("SELECT bezeichnung FROM dq_le ORDER BY spalte").fetchall(), [("Gesamt",), (script,), (quote,)])
+            self.assertEqual(db.execute("SELECT name FROM le ORDER BY kuerzel").fetchall(), [(script,), (quote,)])
+            self.assertEqual(db.execute("SELECT name, felder FROM dq_abfrage WHERE blattzeile = 29").fetchall(),
+                             [(script, json.dumps([quote + comment, "molecular.x"]))])
+            self.assertEqual(json.loads(db.execute("SELECT hinweise FROM dq_quelle").fetchone()[0])[-1], script + "<!--")
+            self.assertEqual(self.cells(db)[f"{self.EXTENT}|Fall|{script}"]["LE-A"], (18, 40, 45.0))
         # the page builds its elements from text nodes and attributes only, never from HTML strings
         template = bd.TEMPLATE.read_text(encoding="utf-8")
         for unsafe in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval("):
             self.assertNotIn(unsafe, template)
 
+    def test_values_for_the_page_cannot_leave_their_script_block(self):
+        # what the builder hands the page as JavaScript values (notes of the result, titles of the key figures, names of the sources):
+        # "<", ">" and "&" are written as \u escapes, so "<!--", "<!--<script>", "</script>", "-->" and "]]>" never appear in the block
+        hostile = list(HOSTILE)
+        section = quality(labels={"Gesamt": "Gesamt", "LE-A": "LE-A <!--<script>", "LE-B": "LE-B -->"})
+        line(section, self.EXTENT, "trioGenome")["item"] = "<!--<script></script>-->"
+        section["notes"] += hostile
+        d = matrix() | {"data_quality": section, "labels": section["labels"], "notes": hostile + ["Stichtag 2026-04-01", "a & b \u2028 c"]}
+        d["rows"][1]["base_label"] = "<!--<script>"                               # into the title of a key figure
+        d["rows"][1]["item"] = "Diagnose"
+        html, db = self.build("--mode", "rd", "--title", "T <!-- --> </script><img src=x>", f"A <!--<script> -->={self.write('rd.json', d)}")
+        block = re.search(r"<script>\s*\(function \(\) \{\s*\"use strict\";\s*const W = (\{.*?\});\n", html).group(1)
+        for bad in ("<", ">", "&", "\u2028"):
+            self.assertNotIn(bad, block)
+        values = page_values(html)                                               # parsed back: exactly the texts of the input
+        self.assertEqual(values["notes"], d["notes"])
+        self.assertEqual(values["kern"][0]["t"], "Diagnose (<!--<script>)")
+        self.assertIn("rd.json (A <!--<script> -->, Datenstand 2026-04-01)", values["sources"])
+        self.assertEqual(html.count("</script>"), html.count("<script"))
+        self.assertEqual(len(re.findall(r"<script\b", html)), 4)
+        head, body = html.split("\n", 1)                                         # the leading comment, then the page
+        self.assertTrue(head.startswith("<!-- ") and head.endswith(" -->") and "--" not in head[4:-3], head)
+        self.assertNotIn("<!--", body)
+        self.assertNotIn("<img", html)
+        self.assertIn("<h1>T &lt;!-- --&gt; &lt;/script&gt;&lt;img src=x&gt;</h1>", html)
+        # the texts of the view are in the database, as they are
+        self.assertEqual(db.execute("SELECT bezeichnung FROM dq_le ORDER BY spalte").fetchall(), [("Gesamt",), ("LE-A <!--<script>",), ("LE-B -->",)])
+        self.assertEqual(json.loads(db.execute("SELECT hinweise FROM dq_quelle").fetchone()[0]), section["notes"])
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM dq_zeile WHERE auspraegung = '<!--<script></script>-->'").fetchone()[0], 1)
+        self.assertEqual(db.execute("SELECT kurz FROM zeitraum").fetchone()[0], "A <!--<script> -->")
+        # the function: any JSON value, parsed back, is the value
+        for value in (hostile, {"<!--": ["</script>", "<script>", "-->", "]]>", "&amp;", "\u2028\u2029", "\\u003c", 'a"b\\']}, "<", 1.5, None):
+            text = bd.script_json(value)
+            self.assertEqual(json.loads(text), value)
+            self.assertFalse(set("<>&\u2028\u2029") & set(text))
+
     def test_only_aggregates_of_the_section_are_embedded(self):
         section = quality()
         section["problems"] = [{"le": "LE-A", "case": "SECRET-CASE-2"}]
-        section["rows"][1]["cases"] = ["SECRET-CASE-3"]
-        section["rows"][1]["values"]["LE-A"]["cases"] = ["SECRET-CASE-4"]
+        section["rows"][0]["cases"] = ["SECRET-CASE-3"]
+        section["rows"][0]["values"]["LE-A"]["cases"] = ["SECRET-CASE-4"]
         html, db = self.build("--mode", "rd", self.write("rd.json", matrix() | {"data_quality": section}))
         self.assertNotIn("SECRET", html)                                         # problems[] of the result (matrix()) and of the section
         self.assertNotIn("SECRET", self.all_text(db))
@@ -481,51 +689,45 @@ class DataQualityTests(Base):
     def test_base_zero_is_kept_as_no_data(self):
         _, db = self.build("--mode", "rd", self.write("rd.json", matrix() | {"data_quality": quality()}))
         cells = self.cells(db)
-        self.assertEqual(cells["2|Variante|Eingabe"]["LE-B"], (0, 0, None))       # base 0: no share, the page shows "keine Daten", not 0 %
-        self.assertEqual(cells["2|Fall|Eingabe in mindestens einem Eintrag"]["LE-B"], (0, 0, None))
-        self.assertEqual(cells["1|Fall|singleGenome"]["LE-B"], (0, 7, 0.0))       # a real 0 % stays 0 %
-        self.assertEqual(cells["3|Fall|Median"]["LE-B"], (None, 0, None))         # statistics without units: no value, n = 0
+        self.assertEqual(cells[f"{self.GENES}|Variante|Eingabe"]["LE-B"], (0, 0, None))   # base 0: no share, the page shows "keine Daten", not 0 %
+        self.assertEqual(cells[f"{self.GENES}|Fall|Eingabe in mindestens einem Eintrag"]["LE-B"], (0, 0, None))
+        self.assertEqual(cells[f"{self.EXTENT}|Fall|singleGenome"]["LE-B"], (0, 7, 0.0))  # a real 0 % stays 0 %
+        self.assertEqual(cells[f"{self.BOARD}|Fall|Median"]["LE-B"], (None, 0, None))     # statistics without units: no value, n = 0
         self.assertEqual(db.execute("SELECT COUNT(*) FROM dq_wert WHERE nenner = 0 AND anteil_prozent IS NOT NULL").fetchone()[0], 0)
         template = bd.TEMPLATE.read_text(encoding="utf-8")
         self.assertIn('if (w.nenner === 0) return { art: "leer", text: "keine Daten"', template)
 
     def test_suppressed_cells_of_rd(self):
         # RD: in the lines that depend on the diagnosis codes an LE's count or base can be "<5"; kept as text, no number, no share
-        section = quality()
-        code = {"key": "6|Fall|true", "sheet_row": 23, "section": "RD Case", "content": "diagnosisRd", "name": "no matching code exists, ohne Orpha-Code",
-                "query": "wie oft gefüllt?", "fields": "case.diagnosisRd.noMatchingCodeExists", "kind": "enum", "level": "Fall",
-                "base_label": "RD-Fälle ohne Orpha-Code", "item": "true", "unit": "Anzahl", "in_schema": True, "by_diagnosis_code": True, "note": "",
-                "values": {"Gesamt": {"value": 9, "base": 12, "percent": 75.0}, "LE-A": {"value": "<5", "base": 9, "percent": None},
-                           "LE-B": {"value": "<5", "base": "<5", "percent": None}}}
-        zero = dict(code, key="6|Fall|false", item="false", values={"Gesamt": {"value": 3, "base": 12, "percent": 25.0},
-                                                                     "LE-A": {"value": 3, "base": 9, "percent": 33.3}, "LE-B": {"value": 0, "base": "<5", "percent": None}})
-        section["rows"] += [code, zero]
-        html, db = self.build("--mode", "rd", self.write("rd.json", matrix() | {"data_quality": section}))
-        self.assertEqual(db.execute("SELECT l.le, w.wert, w.wert_text, w.nenner, w.nenner_text, w.anteil_prozent FROM dq_wert w "
-                                    "JOIN dq_zeile z USING (datenstand, zeitraum, nr) JOIN dq_le l USING (datenstand, zeitraum, spalte) "
-                                    "WHERE z.schluessel = '6|Fall|true' ORDER BY l.spalte").fetchall(),
-                         [("Gesamt", 9, None, 12, None, 75.0), ("LE-A", None, "<5", 9, None, None), ("LE-B", None, "<5", None, "<5", None)])
-        self.assertEqual(self.cells(db)["6|Fall|false"]["LE-B"], (0, "<5", None))
-        self.assertEqual(self.cells(db), self.expected(section))
-        self.assertEqual(db.execute("SELECT schluessel FROM dq_zeile WHERE nach_diagnosecode = 1 ORDER BY nr").fetchall(), [("6|Fall|true",), ("6|Fall|false",)])
+        code = "23.enum.case.diagnosisRd.noMatchingCodeExists#2|Fall|"
+        for make in (lambda s: s, format_1):
+            section = quality(suppressed=True)
+            html, db = self.build("--mode", "rd", self.write("rd.json", matrix() | {"data_quality": make(section)}))
+            self.assertEqual(db.execute("SELECT l.le, w.wert, w.wert_text, w.nenner, w.nenner_text, w.anteil_prozent FROM dq_wert w "
+                                        "JOIN dq_zeile z USING (datenstand, zeitraum, nr) JOIN dq_le l USING (datenstand, zeitraum, spalte) "
+                                        "WHERE z.schluessel = ? ORDER BY l.spalte", [code + "true"]).fetchall(),
+                             [("Gesamt", 9, None, 12, None, 75.0), ("LE-A", None, "<5", 9, None, None), ("LE-B", None, "<5", None, "<5", None)])
+            self.assertEqual(self.cells(db)[code + "false"]["LE-B"], (0, "<5", None))
+            self.assertEqual(self.cells(db), self.expected(section))
+            self.assertEqual(db.execute("SELECT schluessel FROM dq_zeile WHERE nach_diagnosecode = 1 ORDER BY nr").fetchall(), [(code + "true",), (code + "false",)])
+            # oncology is never suppressed: refused, like a suppressed cell of the matrix
+            with self.assertRaises(SystemExit):
+                self.build("--mode", "onko", self.write("onko.json", onko_matrix() | {"data_quality": make(section)}))
         # a section without the key by_diagnosis_code (older): false
-        older = quality()
+        older = format_1(quality())
         for r in older["rows"]:
             del r["by_diagnosis_code"]
         _, db = self.build("--mode", "rd", self.write("older.json", matrix() | {"data_quality": older}))
         self.assertEqual(db.execute("SELECT COUNT(*), SUM(nach_diagnosecode) FROM dq_zeile").fetchone(), (len(older["rows"]), 0))
-        self.assertEqual(self.cells(db), self.expected(older))
-        # oncology is never suppressed: refused, like a suppressed cell of the matrix
-        with self.assertRaises(SystemExit):
-            self.build("--mode", "onko", self.write("onko.json", onko_matrix() | {"data_quality": section}))
+        self.assertEqual(self.cells(db), self.expected(quality()))
         # anything else than a number, null or "<N" is refused, never shown or computed with
         for bad in ("n/a", "<script>", True, [1]):
             broken = quality()
-            broken["rows"][1]["values"]["LE-A"]["value"] = bad
+            line(broken, self.EXTENT, "trioGenome")["values"]["LE-A"]["value"] = bad
             with self.assertRaises(SystemExit):
                 self.build("--mode", "rd", self.write("broken.json", matrix() | {"data_quality": broken}))
         broken = quality()
-        broken["rows"][1]["values"]["LE-A"]["percent"] = "<5"
+        line(broken, self.EXTENT, "trioGenome")["values"]["LE-A"]["percent"] = "<5"
         with self.assertRaises(SystemExit):
             self.build("--mode", "rd", self.write("broken.json", matrix() | {"data_quality": broken}))
 

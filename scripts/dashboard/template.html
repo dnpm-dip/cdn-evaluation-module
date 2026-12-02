@@ -107,6 +107,9 @@ a:hover { color: var(--coral-ink); text-decoration-color: currentColor; }
 .schalter { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; font-size: 12px; color: var(--muted); }
 .schalter:empty { display: none; }
 .schalter .gruppe { display: inline-flex; align-items: center; gap: 8px; }
+/* viele Zeiträume (Quartale) auf schmalem Bildschirm: der Schalter bricht um, die Seite wird nicht breiter als das Fenster */
+.schalter .seg { flex-wrap: wrap; max-width: 100%; }
+.schalter .seg button { box-shadow: 0 1px 0 var(--line-strong); }
 .seg { display: inline-flex; border: 1px solid var(--line-strong); border-radius: 0; overflow: hidden; background: var(--field); }
 .seg button, .seg a { border: 0; background: transparent; color: var(--fg); font: inherit; font-size: 13px; line-height: 20px; padding: 5px 12px; cursor: pointer; border-left: 1px solid var(--line-strong); text-decoration: none; font-variant-numeric: tabular-nums; }
 .seg > :first-child { border-left: 0; }
@@ -245,7 +248,18 @@ td.heat small, .tab.dq td small { display: block; font-size: 11px; line-height: 
 .tab.dq td small { color: var(--muted); }
 .tab.dq td.heat small { color: var(--fg-2); }
 .tab.dq th.r { padding-right: 8px; }
-.tab.dq td.fest, .tab.dq th.fest { min-width: 200px; max-width: 420px; padding-right: 16px; overflow-wrap: anywhere; }
+/* die Zeile unter dem Zeiger hebt die übrigen Spalten hervor: Farbe und Schraffur der Heat-Zellen (Anteil, unterdrückt) bleiben, auch in der LE-Tabelle */
+.tab tbody tr:hover td.heat { background: color-mix(in srgb, var(--seq) calc(var(--v, 0) * var(--heat-k)), var(--surface)); }
+.tab tbody tr:hover td.heat.spanne { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--hatch) 32%, var(--surface)) 0 2px, var(--surface) 2px 6px); }
+.tab tbody tr:hover td.heat.leer { background: var(--surface); }
+.tab.dq td.fest, .tab.dq th.fest { min-width: 240px; max-width: 420px; padding-right: 16px; overflow-wrap: anywhere; }
+.tab.dq.verteilung td.fest, .tab.dq.verteilung th.fest { min-width: 72px; }
+.tab.dq tr.abschnitt td.fest { overflow-wrap: normal; }
+.tab.dq td.heat.unt { color: var(--fg-2); }
+@media (max-width: 820px) {
+  .tab.dq td.fest, .tab.dq th.fest { min-width: 128px; max-width: 46vw; padding-right: 8px; }
+  .tab.dq.verteilung td.fest, .tab.dq.verteilung th.fest { min-width: 64px; }
+}
 .tab.dq.katalog { min-width: 820px; table-layout: fixed; }
 .tab.dq.katalog td { overflow-wrap: break-word; }
 .tab.dq.katalog th:nth-child(1) { width: 48px; } .tab.dq.katalog th:nth-child(2) { width: 27%; } .tab.dq.katalog th:nth-child(3) { width: 28%; }
@@ -749,6 +763,14 @@ const ANS = {};
 const WERKZEUGE = ["start"];
 /* Adresse lesen; alte Adressen werden umgeleitet. Rückgabe: { v, id, le, zeit, arg, par } */
 function leseHash() {
+  /* Datenqualität: #dq, #dq/le, #dq/<Kennung der Abfrage>. Die Kennung steht kodiert in der Adresse (sie kann „#“, „/“ oder „?“ enthalten), deshalb aus der rohen Adresse */
+  const rohPfad = (location.hash || "").replace(/^#/, "").split("?")[0];
+  if (D.dqDa && /^dq(\/|$)/.test(rohPfad)) {
+    const p = new URLSearchParams((location.hash || "").split("?").slice(1).join("?"));
+    let id = rohPfad.slice(3);
+    try { id = decodeURIComponent(id); } catch (e) { /* ungültige Kodierung: roh weiter */ }
+    return { v: "dq", id: id || null, par: { zr: p.get("zr"), ds: p.get("ds") }, roh: rohPfad };
+  }
   let roh = (location.hash || "").replace(/^#/, "");
   try { roh = decodeURIComponent(roh); } catch (e) { /* ungültige Kodierung: roh weiter */ }
   const [pfad, qs] = roh.split("?");
@@ -770,7 +792,6 @@ function leseHash() {
     if (t[2] === "le") { r.v = "zelle"; r.le = le(t[3]); if (!r.le) { r.v = "a"; r.unbekannt = t[3]; } }
     else { r.v = "a"; r.zeit = t[2] === "zeit"; }
   } else if (t[0] === "le") { r.v = "le"; r.le = le(t[1]); r.zeit = t[2] === "zeit"; if (t[1] && !r.le) r.unbekannt = t[1]; }
-  else if (t[0] === "dq" && D.dqDa) { r.v = "dq"; r.id = t[1] || null; }
   else if (WERKZEUGE.includes(t[0])) { r.v = t[0]; r.arg = t[1] || null; }
   return r;
 }
@@ -1706,7 +1727,13 @@ function leZeit(root, le) {
    Anzahl, Basis und Anteil stehen so in der Datei: hier wird nichts umgerechnet. RD: in Zeilen, die von den Diagnosecodes abhängen, kann Anzahl oder Basis
    eines LE „<5“ sein (wert_text, nenner_text); so eine Zelle zeigt den Text, keinen Anteil, und wird nie verrechnet. Onkologie ist nie unterdrückt.
    Tabellen dq_quelle, dq_le (Spalten, 0 = Gesamt), dq_abfrage, dq_zeile, dq_wert; alle Texte daraus gehen über h() als Textknoten ins Dokument. */
-const DQ_GESAMT = "Gesamt", DQ_FEHLT = "(fehlt)", DQ_EINGABE = "Eingabe";
+const DQ_GESAMT = "Gesamt";
+/* Was eine Zeile ist, sagt die Datenbank (sonderfall, statistik, je_fall, im_schema aus den Schlüsseln special, stat, per_case, in_schema des Abschnitts;
+   für ältere Abschnitte leitet der Builder sie ab): hier wird kein Zeilentext gedeutet. Erklärungen der Sonderzeilen für den Tooltip */
+const DQ_SONDER = { missing: "Einheit ohne das Feld", other: "seltene Werte, die das Schema nicht kennt, zusammengefasst (so ein Wert kann auch eine falsch eingetragene Kennung sein)",
+  empty_list: "die Liste ist da, aber leer", not_simple: "kein einfacher Wert (Objekt oder Liste statt Text oder Zahl)", not_readable: "für diese Abfrage nicht auswertbar",
+  no_change: "Korrektur oder Ergänzung ohne geändertes Feld", no_previous: "keine vorherige Einreichung des Falls im Export", no_changes: "im Zeitraum gibt es keine Korrekturen oder Ergänzungen",
+  not_available: "aus dem Datenkranz nicht berechenbar" };
 const DQ_ART = { enum: "Werteverteilung", fill: "Füllgrad", distribution: "Verteilung je Einheit", types: "Einreichungen nach Typ", changes: "geänderte Felder",
   episodes: "Episoden", period: "Zeitraum", "not-available": "nicht verfügbar" };
 const DQC = new Map();
@@ -1724,7 +1751,12 @@ const dqWert = (w) => (!w ? "–" : w.wert_text != null ? w.wert_text : dqZahl(w
 const dqNenner = (w) => (!w ? "–" : w.nenner_text != null ? w.nenner_text : dqZahl(w.nenner));
 const dqProzent = (p) => (p == null ? "–" : Number.isInteger(p) ? fp(p) : dqZahl(p) + " %");
 const dqLe = (s) => (s.le === DQ_GESAMT ? "alle LE" : s.le);
-const dqIstVerteilung = (g) => g.zeilen.some((z) => z.einheit !== "Anzahl");
+/* Adresse einer Abfrage: ihre Kennung (query_id), gleich in jedem Zeitraum, jedem Datenstand und nach jedem neuen Bau der Seite */
+const dqPfad = (a) => "dq/" + encodeURIComponent(a.kennung);
+const dqIstVerteilung = (g) => g.zeilen.some((z) => z.stat != null);
+/* Zeile einer Verteilung, deren Basis n ist (jede Statistik; „mindestens 1“ und Summe haben dieselbe Basis) */
+const dqZeileN = (g) => g.zeilen.find((z) => z.stat != null && z.stat !== "at_least_one" && z.stat !== "sum") || g.zeilen[0];
+const dqStat = (g, stat) => g.zeilen.find((z) => z.stat === stat) || null;
 /* Zeilen einer Abfrage nach Ebene und Bezug: jede Gruppe hat eine Zähleinheit und eine Basis; Zeilen ohne Zahlen (Zeitraum, nicht verfügbar) für sich */
 function dqGruppen(a) {
   const out = [];
@@ -1744,11 +1776,18 @@ function dqDaten(zr, ds) {
   if (quelle) {
     const p = [ds, zr], nach = new Map(), zeilen = new Map();
     const spalten = qN("SELECT spalte, le, bezeichnung FROM dq_le WHERE datenstand = ? AND zeitraum = ? ORDER BY spalte", p);
-    for (const z of qN("SELECT z.nr, z.ebene, z.bezug, z.auspraegung, z.einheit, z.im_schema, z.nach_diagnosecode, z.hinweis, a.abfrage, a.blattzeile, a.bereich, a.inhalt, a.name, a.abfrage_text, a.felder, a.art "
+    for (const z of qN("SELECT z.nr, z.ebene, z.bezug, z.auspraegung, z.einheit, z.im_schema, z.sonderfall, z.statistik, z.je_fall, z.nach_diagnosecode, z.hinweis, "
+      + "a.abfrage, a.kennung, a.blattzeile, a.bereich, a.inhalt, a.name, a.abfrage_text, a.felder, a.art "
       + "FROM dq_zeile z JOIN dq_abfrage a ON a.abfrage = z.abfrage WHERE z.datenstand = ? AND z.zeitraum = ? ORDER BY z.nr", p)) {
       let a = nach.get(z.abfrage);
-      if (!a) nach.set(z.abfrage, (a = { id: z.abfrage, blattzeile: z.blattzeile, bereich: z.bereich, inhalt: z.inhalt, name: z.name, text: z.abfrage_text, felder: z.felder, art: z.art, zeilen: [] }));
-      const zeile = { nr: z.nr, ebene: z.ebene, bezug: z.bezug, wert: z.auspraegung, einheit: z.einheit, imSchema: z.im_schema, code: !!z.nach_diagnosecode, hinweis: z.hinweis, w: new Map() };
+      if (!a) {
+        let felder = [];
+        try { felder = JSON.parse(z.felder); } catch (e) { felder = []; }
+        nach.set(z.abfrage, (a = { id: z.abfrage, kennung: z.kennung, blattzeile: z.blattzeile, bereich: z.bereich, inhalt: z.inhalt, name: z.name, text: z.abfrage_text,
+          felder: Array.isArray(felder) ? felder.map(String) : [], art: z.art, zeilen: [] }));
+      }
+      const zeile = { nr: z.nr, ebene: z.ebene, bezug: z.bezug, wert: z.auspraegung, einheit: z.einheit, imSchema: z.im_schema, sonder: z.sonderfall, stat: z.statistik, jeFall: !!z.je_fall,
+        code: !!z.nach_diagnosecode, hinweis: z.hinweis, w: new Map() };
       a.zeilen.push(zeile); zeilen.set(z.nr, zeile);
     }
     let unt = false;
@@ -1783,21 +1822,22 @@ function dqZelle(w, titel, bezug) {
 }
 const dqTh = (s) => h("th", { scope: "col", class: "r", "data-tipp": s.le === DQ_GESAMT ? "Gesamt: alle LE dieser Quelle" : s.bezeichnung },
   s.le !== DQ_GESAMT && D.leMap.has(s.le) ? h("a", { href: ln("le/" + leSlug(s.le)) }, s.le) : dqLe(s));
-const dqWertName = (z) => [h("span", { class: z.imSchema == null && /^\(.*\)$/.test(z.wert) ? "muted" : null }, z.wert),
+const dqWertName = (z, a) => [h("span", { class: z.sonder != null ? "muted" : a.art === "changes" ? "mono" : null, "data-tipp": z.sonder != null ? DQ_SONDER[z.sonder] || null : null }, z.wert),
   z.imSchema === 0 ? h("span", { class: "flag warn", "data-tipp": "Dieser Wert steht nicht im Schema des Datenkranzes." }, "nicht im Schema") : null,
   z.code ? h("span", { class: "flag info", "data-tipp": "Diese Zeile hängt von den Diagnosecodes ab: kleine Zahlen eines LE sind in der Quelldatei unterdrückt („<5“)." }, "nach Diagnosecode") : null];
-const dqPfade = (a) => (a.felder ? h("span", { class: "mono" }, a.felder.split(", ").map((p, i) => [i ? h("br") : null, p.split(".").map((t, j) => [j ? [".", h("wbr")] : null, t])])) : h("span", { class: "muted" }, "–"));
+/* Pfad oder Kennung in Festbreitenschrift, Umbruch nur nach einem Punkt */
+const dqPunkte = (p) => String(p).split(".").map((t, j) => [j ? [".", h("wbr")] : null, t]);
+const dqPfade = (a) => (a.felder.length ? h("span", { class: "mono" }, a.felder.map((p, i) => [i ? h("br") : null, dqPunkte(p)])) : h("span", { class: "muted" }, "–"));
 const dqBezug = (g) => (g.ebene || "–") + " · " + (g.bezug || "ohne Bezug");
-/* Werte × LE: Zeilen = Werte der Abfrage (Schemawerte, dann Werte außerhalb des Schemas, dann (fehlt) …), Spalten = alle LE und jeder LE */
+/* Werte × LE: Zeilen = Werte der Abfrage (Schemawerte, dann Werte außerhalb des Schemas, dann Sonderzeilen wie (fehlt)), Spalten = alle LE und jeder LE */
 function dqWerteTabelle(a, g, d) {
   const tb = h("tbody");
-  for (const z of g.zeilen) tb.append(h("tr", null, h("td", { class: "fest" }, dqWertName(z)), d.spalten.map((s) => dqZelle(z.w.get(s.spalte), dqLe(s) + " · " + z.wert, g.bezug))));
+  for (const z of g.zeilen) tb.append(h("tr", null, h("td", { class: "fest" }, dqWertName(z, a)), d.spalten.map((s) => dqZelle(z.w.get(s.spalte), dqLe(s) + " · " + z.wert, g.bezug))));
   return h("div", { class: "tab-wrap" }, h("table", { class: "tab dq" }, h("thead", null, h("tr", null, h("th", { scope: "col", class: "fest" }, a.art === "fill" ? "Zeile" : "Wert"), d.spalten.map(dqTh))), tb));
 }
 /* Verteilung je Einheit: Zeilen = alle LE und jeder LE, Spalten = n und die Zeilen der Datei (mindestens 1, Summe, Mittelwert, Median, Quartile, Minimum, Maximum) */
 function dqVerteilungTabelle(a, g, d) {
-  const stat = (name) => g.zeilen.find((z) => z.wert === name), zM = stat("Median"), zQ1 = stat("1. Quartil"), zQ3 = stat("3. Quartil"), band = !!(zM && zQ1 && zQ3);
-  const zN = g.zeilen.find((z) => z.einheit === "Statistik") || g.zeilen[0];
+  const zM = dqStat(g, "median"), zQ1 = dqStat(g, "q1"), zQ3 = dqStat(g, "q3"), band = !!(zM && zQ1 && zQ3), zN = dqZeileN(g);
   const v = (z, s) => { const w = z && s ? z.w.get(s.spalte) : null; return w && w.wert != null ? w.wert : null; };
   const max = skalaMax(Math.max(0, ...d.spalten.map((s) => v(zQ3, s) || v(zM, s) || 0)), false), x = (val) => Math.max(0, Math.min(100, (val / max) * 100));
   const ref = v(zM, d.spalten.find((s) => s.le === DQ_GESAMT)), tb = h("tbody");
@@ -1812,12 +1852,12 @@ function dqVerteilungTabelle(a, g, d) {
     tb.append(h("tr", { class: s.le === DQ_GESAMT ? "summe" : null }, h("td", { class: "fest", "data-tipp": s.le === DQ_GESAMT ? null : s.bezeichnung }, dqLe(s)), h("td", { class: "r" + (wn && wn.nenner_text != null ? " unt-text" : "") }, wn ? dqNenner(wn) : "–"),
       band ? h("td", { class: "dq-spur" }, spur) : null,
       n === 0 ? h("td", { class: "muted", colspan: String(g.zeilen.length) }, "keine Daten (n = 0)") : g.zeilen.map((z) => {
-        const w = z.w.get(s.spalte), b = z.einheit === "Anzahl" ? dqAnteil(w) : null;
+        const w = z.w.get(s.spalte), b = z.stat === "at_least_one" ? dqAnteil(w) : null;
         return h("td", { class: "r" + (dqUnt(w) ? " unt-text" : ""), "data-tipp": dqLe(s) + " · " + z.wert + (b ? "\n" + b.tipp : "") + "\nBasis (n): " + dqNenner(w) + (dqUnt(w) ? "\n" + DQ_UNT_TIPP : "") },
           b ? [b.text, b.klein ? h("small", null, b.klein) : null] : dqWert(w));
       })));
   }
-  return [h("div", { class: "tab-wrap" }, h("table", { class: "tab dq" }, h("thead", null, h("tr", null, h("th", { scope: "col", class: "fest" }, "LE"),
+  return [h("div", { class: "tab-wrap" }, h("table", { class: "tab dq verteilung" }, h("thead", null, h("tr", null, h("th", { scope: "col", class: "fest" }, "LE"),
     h("th", { scope: "col", class: "r", "data-tipp": "Basis: Zahl der Einheiten (" + (g.bezug || g.ebene) + ")" }, "n"), band ? h("th", { scope: "col", class: "dq-spur" }, "Quartile, Median") : null,
     g.zeilen.map((z) => h("th", { scope: "col", class: "r" }, z.wert)))), tb)),
     band ? h("p", { class: "klein muted", style: "margin-top:8px" }, "Band = 1. bis 3. Quartil, Punkt = Median, Strich = Median aller LE; Skala 0 bis " + dqZahl(max) + ".") : null];
@@ -1830,14 +1870,17 @@ function dqKurz(a, d) {
     const vor = mehrere && !g.text ? h("span", { class: "muted" }, "je " + (g.ebene || "–") + ": ") : null;
     if (g.text) out.push(h("div", { class: "muted" }, g.zeilen.map((z) => z.wert).join(", ")));
     else if (dqIstVerteilung(g)) {
-      const wn = w(g.zeilen.find((z) => z.einheit === "Statistik") || g.zeilen[0]), wm = w(g.zeilen.find((z) => z.wert === "Median"));
+      const wn = w(dqZeileN(g)), wm = w(dqStat(g, "median"));
       out.push(h("div", null, vor, wn && wn.nenner === 0 ? "keine Daten" : "Median " + dqZahl(wm ? wm.wert : null), h("small", null, "n = " + dqNenner(wn))));
-    } else if (a.art === "fill" || g.zeilen.length === 1) {
-      for (const z of g.zeilen) { const b = dqAnteil(w(z)); out.push(h("div", null, vor, b.text, h("small", null, [b.klein, z.wert === DQ_EINGABE ? null : z.wert].filter(Boolean).join(" · ")))); }
-    } else {
-      const mit = g.zeilen.filter((z) => (w(z) || {}).wert > 0), fremd = mit.filter((z) => z.imSchema === 0), fehlt = mit.find((z) => z.wert === DQ_FEHLT);
-      out.push(h("div", null, vor, mit.length + " von " + g.zeilen.length + " Werten belegt", fremd.length ? h("span", { class: "flag warn" }, fremd.length + " nicht im Schema") : null,
-        fehlt ? h("small", null, DQ_FEHLT + ": " + dqAnteil(w(fehlt)).text) : null));
+    } else if (a.art === "fill") {
+      for (const z of g.zeilen) { const b = dqAnteil(w(z)); out.push(h("div", null, vor, b.text, h("small", null, [b.klein, z.jeFall ? z.wert : null].filter(Boolean).join(" · ")))); }
+    } else if (a.art === "episodes") {
+      for (const z of g.zeilen) { const b = dqAnteil(w(z)); out.push(h("div", null, vor, b.text, h("small", null, [b.klein, z.wert].filter(Boolean).join(" · ")))); }
+    } else {      /* Werte: wie viele belegt sind, Werte außerhalb des Schemas, und die Sonderzeilen (fehlt, leere Liste …) mit ihrem Anteil */
+      const da = (z) => (w(z) || {}).wert > 0, werte = g.zeilen.filter((z) => z.sonder == null), sonder = g.zeilen.filter((z) => z.sonder != null && (da(z) || !werte.length));
+      const fremd = g.zeilen.filter((z) => z.imSchema === 0 && da(z)).length;
+      out.push(h("div", null, vor, werte.length ? werte.filter(da).length + " von " + werte.length + (a.art === "changes" ? " Feldern geändert" : " Werten belegt") : null,
+        fremd ? h("span", { class: "flag warn" }, fremd + " nicht im Schema") : null, sonder.map((z) => h("small", null, z.wert + ": " + dqAnteil(w(z)).text))));
     }
   }
   return out;
@@ -1868,7 +1911,7 @@ function dqIndex(root, d) {
     }
     if (a.inhalt !== inhalt) { inhalt = a.inhalt; tb.append(h("tr", { class: "abschnitt" }, h("td", { colspan: "5" }, inhalt || "–"))); }
     anzahl.textContent = ++n + (n === 1 ? " Abfrage" : " Abfragen");
-    tb.append(h("tr", null, h("td", { class: "r" }, String(a.blattzeile)), h("td", null, h("a", { href: ln("dq/" + a.id) }, a.name), h("small", null, [DQ_ART[a.art] || a.art, a.text].filter(Boolean).join(" · "))),
+    tb.append(h("tr", null, h("td", { class: "r" }, String(a.blattzeile)), h("td", null, h("a", { href: ln(dqPfad(a)) }, a.name), h("small", null, [DQ_ART[a.art] || a.art, a.text].filter(Boolean).join(" · "))),
       h("td", null, dqPfade(a)), h("td", null, a.gruppen.filter((g) => !g.text).map((g) => h("div", null, dqBezug(g)))), h("td", { class: "num" }, dqKurz(a, d))));
   }
   root.append(h("section", { class: "karte", id: "dq-abfragen" }, h("h2", null, "Abfragen"),
@@ -1880,7 +1923,7 @@ function dqAbfrage(root, d, a) {
   const zeilenweise = (l) => l.map((t, i) => [i ? h("br") : null, t]);
   root.append(detailKopf([h("a", { href: ln("dq") }, "Datenqualität"), a.bereich, a.inhalt].filter(Boolean), a.name, null, h("span", { class: "chip" }, "Zeile " + a.blattzeile + " des Blatts")),
     h("section", { class: "karte", id: "dq-abfrage" }, h("dl", { class: "fakten" }, fakt("Zeile des Blatts", String(a.blattzeile)), fakt("Abfrage laut Blatt", a.text), fakt("Art", DQ_ART[a.art] || a.art),
-      fakt("Datenkranz-Pfade", a.felder ? dqPfade(a) : null), fakt("Ebene · Bezug", zeilenweise(a.gruppen.filter((g) => !g.text).map(dqBezug))),
+      fakt("Datenkranz-Pfade", a.felder.length ? dqPfade(a) : null), fakt("Kennung", h("span", { class: "mono" }, dqPunkte(a.kennung))), fakt("Ebene · Bezug", zeilenweise(a.gruppen.filter((g) => !g.text).map(dqBezug))),
       fakt("Hinweis", zeilenweise([...new Set(a.zeilen.map((z) => z.hinweis).filter(Boolean))])),
       fakt("Quelle", (d.datei ? d.datei + " · " : "") + ZR_KURZ[d.zr] + " · Datenstand " + fDatum(d.ds)))));
   for (const g of a.gruppen) {
@@ -1894,13 +1937,13 @@ function dqAbfrage(root, d, a) {
 /* LE-Vergleich: Füllgrad-Zeilen (oder der Anteil „(fehlt)“ der Werteverteilungen) × LE */
 function dqVergleich(root, d) {
   const fehlt = S.dqModus === "fehlt", zeilen = [], tb = h("tbody");
-  for (const a of d.abfragen) for (const g of a.gruppen) if (!g.text && !dqIstVerteilung(g)) for (const z of g.zeilen) if (fehlt ? a.art !== "fill" && z.wert === DQ_FEHLT : a.art === "fill") zeilen.push({ a, g, z });
+  for (const a of d.abfragen) for (const g of a.gruppen) if (!g.text && !dqIstVerteilung(g)) for (const z of g.zeilen) if (fehlt ? z.sonder === "missing" : a.art === "fill") zeilen.push({ a, g, z });
   let gruppe = null;
   for (const { a, g, z } of zeilen) {
     const name = [a.bereich, a.inhalt].filter(Boolean).join(" › ");
     if (name !== gruppe) { gruppe = name; tb.append(h("tr", { class: "abschnitt" }, h("td", { class: "fest" }, name), h("td", { colspan: String(d.spalten.length) }))); }
-    tb.append(h("tr", null, h("td", { class: "fest" }, h("a", { href: ln("dq/" + a.id) }, a.name), h("small", null, ["Zeile " + a.blattzeile, g.ebene, fehlt || z.wert === DQ_EINGABE ? null : z.wert].filter(Boolean).join(" · "))),
-      d.spalten.map((s) => dqZelle(z.w.get(s.spalte), dqLe(s) + " · " + a.name + (z.wert === DQ_EINGABE ? "" : " · " + z.wert), g.bezug))));
+    tb.append(h("tr", null, h("td", { class: "fest" }, h("a", { href: ln(dqPfad(a)) }, a.name), h("small", null, ["Zeile " + a.blattzeile, g.ebene, z.jeFall ? z.wert : null].filter(Boolean).join(" · "))),
+      d.spalten.map((s) => dqZelle(z.w.get(s.spalte), dqLe(s) + " · " + a.name + (fehlt || z.jeFall ? " · " + z.wert : ""), g.bezug))));
   }
   root.append(dqKopf(d, true), h("section", { class: "karte", id: "dq-vergleich" },
     h("div", { class: "reihe zwischen" }, h("h2", null, fehlt ? "Anteil „(fehlt)“ je LE" : "Füllgrad je LE"),
@@ -1913,8 +1956,8 @@ function dqVergleich(root, d) {
     zeilen.length ? h("div", { class: "tab-wrap" }, h("table", { class: "tab dq" }, h("thead", null, h("tr", null, h("th", { scope: "col", class: "fest" }, "Feld"), d.spalten.map(dqTh))), tb))
       : h("p", { class: "hinweis" }, fehlt ? "Diese Quelle hat keine Zeile „(fehlt)“: In den Werteverteilungen fehlt kein Feld." : "Diese Quelle hat keine Füllgrad-Abfragen."),
     zeilen.length ? h("div", { class: "reihe", style: "margin-top:8px" }, csvKnopf("datenqualitaet_" + (fehlt ? "fehlt" : "fuellgrad") + "_" + d.zr + ".csv", () => ({
-      spalten: ["blattzeile", "bereich", "inhalt", "abfrage", "ebene", "bezug", "zeile"].concat(d.spalten.flatMap((s) => [s.le + " Anzahl", s.le + " Basis", s.le + " Anteil %"])),
-      zeilen: zeilen.map(({ a, g, z }) => [a.blattzeile, a.bereich, a.inhalt, a.name, g.ebene, g.bezug, z.wert].concat(d.spalten.flatMap((s) => { const w = z.w.get(s.spalte) || {}; return [w.wert_text != null ? w.wert_text : w.wert, w.nenner_text != null ? w.nenner_text : w.nenner, w.anteil_prozent]; }))) }))) : null));
+      spalten: ["kennung", "blattzeile", "bereich", "inhalt", "abfrage", "ebene", "bezug", "zeile"].concat(d.spalten.flatMap((s) => [s.le + " Anzahl", s.le + " Basis", s.le + " Anteil %"])),
+      zeilen: zeilen.map(({ a, g, z }) => [a.kennung, a.blattzeile, a.bereich, a.inhalt, a.name, g.ebene, g.bezug, z.wert].concat(d.spalten.flatMap((s) => { const w = z.w.get(s.spalte) || {}; return [w.wert_text != null ? w.wert_text : w.wert, w.nenner_text != null ? w.nenner_text : w.nenner, w.anteil_prozent]; }))) }))) : null));
 }
 /* Quelle ohne Abschnitt (ältere Auswertung): Hinweis und die Quellen, die ihn haben */
 function dqOhne(root, zr, ds) {
@@ -1932,11 +1975,12 @@ function dqAnsicht(r) {
   const zr = S.zr, ds = dsAktiv(zr), d = dqDaten(zr, ds), haupt = h("div", { class: "stapel-v" });
   if (!d) { dqOhne(haupt, zr, ds); return haupt; }
   let a = null;
-  if (r.id && /^\d+$/.test(r.id)) {
-    a = d.nach.get(+r.id) || null;
-    if (!a) {      /* dieselbe Abfrage (Zeile, Name, Art) einer anderen Quelle, deren Texte abweichen */
-      const alt = qN("SELECT blattzeile, name, art FROM dq_abfrage WHERE abfrage = ?", [+r.id])[0];
-      a = (alt && d.abfragen.find((x) => x.blattzeile === alt.blattzeile && x.name === alt.name && x.art === alt.art)) || null;
+  if (r.id && r.id !== "le") {
+    a = d.abfragen.find((x) => x.kennung === r.id) || null;
+    if (!a && /^\d{1,9}$/.test(r.id)) {      /* ältere Adresse mit der Nummer der Abfrage: weiter zur Adresse mit der Kennung */
+      const alt = qN("SELECT kennung FROM dq_abfrage WHERE abfrage = ?", [+r.id])[0];
+      a = (alt && d.abfragen.find((x) => x.kennung === alt.kennung)) || null;
+      if (a) history.replaceState(null, "", ln(dqPfad(a)));
     }
   }
   const liste = h("div", { class: "liste", id: "dq-liste" });
@@ -1944,7 +1988,7 @@ function dqAnsicht(r) {
     leeren(liste);
     const s = S.dqSuche.trim().toLowerCase(), gruppen = [];
     for (const x of d.abfragen) {
-      if (s && !(x.name + " " + x.bereich + " " + x.inhalt + " " + x.felder + " " + x.text + " zeile " + x.blattzeile).toLowerCase().includes(s)) continue;
+      if (s && !(x.name + " " + x.bereich + " " + x.inhalt + " " + x.felder.join(" ") + " " + x.text + " " + x.kennung + " zeile " + x.blattzeile).toLowerCase().includes(s)) continue;
       let g = gruppen[gruppen.length - 1];
       if (!g || g.bereich !== x.bereich || g.inhalt !== x.inhalt) gruppen.push((g = { bereich: x.bereich, inhalt: x.inhalt, abfragen: [] }));
       g.abfragen.push(x);
@@ -1953,7 +1997,7 @@ function dqAnsicht(r) {
     for (const g of gruppen) {
       if (g.bereich !== bereich) { bereich = g.bereich; liste.append(h("p", { class: "gruppe" }, bereich || "–")); }
       liste.append(h("details", { open: !!s || (!!a && g.abfragen.includes(a)) }, h("summary", null, g.inhalt || "–", " ", h("small", null, "(" + g.abfragen.length + ")")),
-        g.abfragen.map((x) => h("a", { class: "z", href: ln("dq/" + x.id), "aria-current": x === a ? "true" : null }, x.name, h("small", null, "Z. " + x.blattzeile)))));
+        g.abfragen.map((x) => h("a", { class: "z", href: ln(dqPfad(x)), "aria-current": x === a ? "true" : null }, x.name, h("small", null, "Z. " + x.blattzeile)))));
     }
     if (!gruppen.length) liste.append(h("p", { class: "muted klein", style: "padding:6px" }, "Keine Abfrage passt zu „" + S.dqSuche + "“."));
   };

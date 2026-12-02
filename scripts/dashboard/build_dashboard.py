@@ -23,7 +23,9 @@ history view ("Verlauf").
 Results of rd_evaluation_matrix.py and dnpm_evaluation_matrix.py that carry the section "data_quality" (the queries
 of data_quality_mvh.py) get the view "Datenqualität": every query of the sheet with Gesamt and each LE, the fill
 rates of the LEs side by side. Each source (period, data state) shows its own section; results without it (older
-ones) have no such view. The cells are taken as they are: in an RD result the lines that depend on the diagnosis
+ones) have no such view. Sections of format 2 ("format": 2: query_id, stat, special, per_case, fields as a list) are
+read by these keys; format 1 (no "format") is brought into the same shape first (normalise_quality: there, and only
+there, the marks are derived from the German item texts). The cells are taken as they are: in an RD result the lines that depend on the diagnosis
 codes ("by_diagnosis_code") can have "<5" as an LE's count or base, shown as suppressed without a share and never
 computed with; an oncology result with such a cell is refused.
 
@@ -43,6 +45,7 @@ import base64
 import csv
 import datetime
 import hashlib
+import html
 import json
 import os
 import re
@@ -696,11 +699,11 @@ CREATE TABLE dq_quelle (datenstand TEXT NOT NULL, zeitraum TEXT NOT NULL COLLATE
   PRIMARY KEY (datenstand, zeitraum)) WITHOUT ROWID;
 CREATE TABLE dq_le (datenstand TEXT NOT NULL, zeitraum TEXT NOT NULL COLLATE NOCASE, spalte INTEGER NOT NULL, le TEXT NOT NULL, bezeichnung TEXT NOT NULL,
   PRIMARY KEY (datenstand, zeitraum, spalte)) WITHOUT ROWID;
-CREATE TABLE dq_abfrage (abfrage INTEGER PRIMARY KEY, blattzeile, bereich TEXT NOT NULL, inhalt TEXT NOT NULL, name TEXT NOT NULL, abfrage_text TEXT NOT NULL,
-  felder TEXT NOT NULL, art TEXT NOT NULL);
+CREATE TABLE dq_abfrage (abfrage INTEGER PRIMARY KEY, kennung TEXT NOT NULL, blattzeile, bereich TEXT NOT NULL, inhalt TEXT NOT NULL, name TEXT NOT NULL,
+  abfrage_text TEXT NOT NULL, felder TEXT NOT NULL, art TEXT NOT NULL);
 CREATE TABLE dq_zeile (datenstand TEXT NOT NULL, zeitraum TEXT NOT NULL COLLATE NOCASE, nr INTEGER NOT NULL, abfrage INTEGER NOT NULL, schluessel TEXT NOT NULL,
-  ebene TEXT NOT NULL, bezug TEXT NOT NULL, auspraegung TEXT NOT NULL, einheit TEXT NOT NULL, im_schema INTEGER, nach_diagnosecode INTEGER NOT NULL,
-  hinweis TEXT NOT NULL, PRIMARY KEY (datenstand, zeitraum, nr)) WITHOUT ROWID;
+  ebene TEXT NOT NULL, bezug TEXT NOT NULL, auspraegung TEXT NOT NULL, einheit TEXT NOT NULL, im_schema INTEGER, sonderfall TEXT, statistik TEXT,
+  je_fall INTEGER NOT NULL, nach_diagnosecode INTEGER NOT NULL, hinweis TEXT NOT NULL, PRIMARY KEY (datenstand, zeitraum, nr)) WITHOUT ROWID;
 CREATE TABLE dq_wert (datenstand TEXT NOT NULL, zeitraum TEXT NOT NULL COLLATE NOCASE, nr INTEGER NOT NULL, spalte INTEGER NOT NULL, wert NUMERIC, nenner NUMERIC,
   anteil_prozent REAL, wert_text TEXT, nenner_text TEXT, PRIMARY KEY (datenstand, zeitraum, nr, spalte),
   CHECK ((wert_text IS NULL OR wert IS NULL) AND (nenner_text IS NULL OR nenner IS NULL)
@@ -750,39 +753,97 @@ def quality_section(d, path):
     return s if s["rows"] else None
 
 
+# Format 1 of the section (no "format"; data_quality_mvh.py before it wrote "format": 2) says what a line is only by its
+# German item text. These are the texts of that script; they are used here and nowhere else (normalise_quality).
+QUALITY_STATS = {"mindestens 1": "at_least_one", "Summe": "sum", "Mittelwert": "mean", "Median": "median", "1. Quartil": "q1", "3. Quartil": "q3",
+                 "Minimum": "min", "Maximum": "max"}
+QUALITY_SPECIALS = {"(fehlt)": "missing", "(leere Liste)": "empty_list", "(kein einfacher Wert)": "not_simple", "(nicht auswertbar)": "not_readable",
+                    "(keine Änderung)": "no_change", "(keine vorherige Submission im Export)": "no_previous",
+                    "(keine Korrekturen/Ergänzungen im Zeitraum)": "no_changes"}
+QUALITY_OTHER = re.compile(r"\(andere Werte, jeweils weniger als \d+-mal\)")
+QUALITY_PER_CASE = "Eingabe in mindestens einem Eintrag"
+QUALITY_VALUE_KINDS = ("enum", "types", "episodes", "changes")       # kinds whose lines are values of a field
+
+
+def normalise_quality(s):
+    """
+    The lines of a section in one shape, that of format 2: key, query_id, sheet_row, section, content, name, query,
+    fields (list of paths), kind, level, base_label, item, unit, in_schema (True, False: a value the schema has or
+    not; None: no value, or no list of values), special (None: a value; else missing, other, empty_list, not_simple,
+    not_readable, no_change, no_previous, no_changes, not_available), stat (None, or at_least_one, sum, mean, median,
+    q1, q3, min, max), per_case (the second fill-rate line of a field in a list), by_diagnosis_code, values, note.
+    Format 2 has these keys. Format 1: stat, special and per_case from the item text, fields split, query_id built
+    as the script builds it (sheet row, kind, first path; "#n" for a further query with the same three) per
+    (sheet row, name, kind), and the key from it.
+    """
+    old = s.get("format") in (None, 1)
+    text = lambda v: "" if v is None else str(v)
+    mark = lambda v: None if v is None or v == "" else str(v)
+    rows, ids, seen = [], {}, defaultdict(int)
+    for r in s["rows"]:
+        kind, item, level, row = text(r.get("kind")), text(r.get("item")), text(r.get("level")), r.get("sheet_row")
+        row = row if number(row) is not None else text(row)
+        fields = r.get("fields")
+        fields = [text(p) for p in fields] if isinstance(fields, list) else [p for p in text(fields).split(", ") if p]
+        known = r.get("in_schema") if isinstance(r.get("in_schema"), bool) else None
+        query = (row, text(r.get("name")), kind)
+        if query not in ids:
+            ids[query] = f"{row}.{kind}.{fields[0] if fields else '-'}"
+            seen[ids[query]] += 1
+            ids[query] += f"#{seen[ids[query]]}" if seen[ids[query]] > 1 else ""
+        if old:
+            stat = QUALITY_STATS.get(item) if kind == "distribution" else None
+            special = ("not_available" if kind == "not-available" else None if kind not in QUALITY_VALUE_KINDS
+                       else "other" if QUALITY_OTHER.fullmatch(item) else QUALITY_SPECIALS.get(item))
+            known = False if special == "other" else None if special else known
+            query_id, per_case = ids[query], kind == "fill" and item == QUALITY_PER_CASE
+            key = f"{query_id}|{level}|{item}"
+        else:
+            stat, special, per_case = mark(r.get("stat")), mark(r.get("special")), r.get("per_case") is True
+            query_id = text(r.get("query_id")) or ids[query]
+            key = text(r.get("key")) or f"{query_id}|{level}|{item}"
+        rows.append({"key": key, "query_id": query_id, "sheet_row": row, "section": text(r.get("section")), "content": text(r.get("content")),
+                     "name": text(r.get("name")), "query": text(r.get("query")), "fields": fields, "kind": kind, "level": level,
+                     "base_label": text(r.get("base_label")), "item": item, "unit": text(r.get("unit")), "in_schema": known, "special": special,
+                     "stat": stat, "per_case": per_case, "by_diagnosis_code": r.get("by_diagnosis_code") is True,
+                     "values": r.get("values") if isinstance(r.get("values"), dict) else None, "note": text(r.get("note"))})
+    return rows
+
+
 def insert_quality(db, run, s, queries):
     """
     The section of one source (period, data state) as it is: count, base and share of the file, nothing recomputed.
-    dq_abfrage: a query of the sheet (sheet row, section, content, name, query, paths, kind), shared by the sources;
-    dq_zeile: the lines of this source; dq_wert: their cells per column of dq_le (column 0: Gesamt). Only these keys
-    of the section are read. A suppressed count or base ("<5", RD only) is kept as text (wert_text, nenner_text)
-    without a number and without a share.
+    dq_abfrage: a query of the sheet (query_id, sheet row, section, content, name, query, paths, kind), shared by the
+    sources that agree in all of them, one per query_id within a source (kennung: the page's address of the query,
+    #dq/<query_id>); dq_zeile: the lines of this source (normalise_quality); dq_wert: their cells per
+    column of dq_le (column 0: Gesamt). Only these keys of the section are read. A suppressed count or base ("<5",
+    RD only) is kept as text (wert_text, nenner_text) without a number and without a share.
     """
     where = (run["ds"], run["zr"])
     text = lambda v: "" if v is None else str(v)
-    columns = list(dict.fromkeys([TOTAL] + [e for e in s["entities"] if isinstance(e, str)]
-                                 + [e for r in s["rows"] for e in (r.get("values") or {})]))
+    lines = normalise_quality(s)
+    columns = list(dict.fromkeys([TOTAL] + [e for e in s["entities"] if isinstance(e, str)] + [e for r in lines for e in (r["values"] or {})]))
     labels = s.get("labels") if isinstance(s.get("labels"), dict) else {}
     db.execute("INSERT INTO dq_quelle VALUES (?,?,?,?)", where + (text(s.get("sheet")), json.dumps([text(n) for n in s.get("notes") or []], ensure_ascii=False)))
     db.executemany("INSERT INTO dq_le VALUES (?,?,?,?,?)", [where + (i, e, text(labels.get(e, e))) for i, e in enumerate(columns)])
-    for nr, r in enumerate(s["rows"], 1):
-        row = r.get("sheet_row")
-        query = (row if number(row) is not None else text(row),) + tuple(text(r.get(k)) for k in ("section", "content", "name", "query", "fields", "kind"))
+    own = {}        # within a source a query is its query_id (the page addresses it by that); its texts are those of its first line
+    for nr, r in enumerate(lines, 1):
+        query = own.setdefault(r["query_id"], (r["query_id"], r["sheet_row"], r["section"], r["content"], r["name"], r["query"],
+                                               json.dumps(r["fields"], ensure_ascii=False), r["kind"]))
         if query not in queries:
             queries[query] = len(queries) + 1
-            db.execute("INSERT INTO dq_abfrage VALUES (?,?,?,?,?,?,?,?)", (queries[query],) + query)
-        known = r.get("in_schema")
-        db.execute("INSERT INTO dq_zeile VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", where + (
-            nr, queries[query], text(r.get("key")), text(r.get("level")), text(r.get("base_label")), text(r.get("item")), text(r.get("unit")),
-            int(known) if isinstance(known, bool) else None, int(r.get("by_diagnosis_code") is True), text(r.get("note"))))
-        for e, v in (r.get("values") or {}).items():
+            db.execute("INSERT INTO dq_abfrage VALUES (?,?,?,?,?,?,?,?,?)", (queries[query],) + query)
+        db.execute("INSERT INTO dq_zeile VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", where + (
+            nr, queries[query], r["key"], r["level"], r["base_label"], r["item"], r["unit"], None if r["in_schema"] is None else int(r["in_schema"]),
+            r["special"], r["stat"], int(r["per_case"]), int(r["by_diagnosis_code"]), r["note"]))
+        for e, v in (r["values"] or {}).items():
             value, base, percent = ((v or {}).get(k) for k in ("value", "base", "percent"))
             hidden = [x if isinstance(x, str) and SUPPRESSED_CELL.fullmatch(x) else None for x in (value, base)]
             if any(hidden) and not run.get("suppressed", True):
-                raise SystemExit(f"{run['path']}: data_quality, line {r.get('key')!r}, {e}: suppressed cell, but oncology is not suppressed "
+                raise SystemExit(f"{run['path']}: data_quality, line {r['key']!r}, {e}: suppressed cell, but oncology is not suppressed "
                                  "(decision of the data holders, 26.11.2026)")
             if any(x is not None and number(x) is None and not h for x, h in ((value, hidden[0]), (base, hidden[1]), (percent, None))):
-                raise SystemExit(f"{run['path']}: data_quality, line {r.get('key')!r}, {e}: value and base must be a number, null or \"<N\", "
+                raise SystemExit(f"{run['path']}: data_quality, line {r['key']!r}, {e}: value and base must be a number, null or \"<N\", "
                                  f"percent a number or null; found {(value, base, percent)}")
             db.execute("INSERT INTO dq_wert VALUES (?,?,?,?,?,?,?,?,?)", where + (
                 nr, columns.index(e), None if hidden[0] else value, None if hidden[1] else base, None if any(hidden) else percent, *hidden))
@@ -1007,9 +1068,21 @@ def fonts_css(vendor, pins, download):
 NAV_QUALITY = '<a href="#dq" data-v="dq">Datenqualität</a>'      # only with a source that carries data_quality
 
 
+def script_json(values):
+    """
+    JSON for a <script> block: "<", ">" and "&" as \\u escapes inside the strings (they occur nowhere else in JSON), so
+    no text of the values can end the block or switch the HTML parser's state ("</script", "<!--", "<script", "-->",
+    "]]>"); the line separators U+2028/2029 too. JSON.parse and the JavaScript parser give back the same strings.
+    """
+    out = json.dumps(values, ensure_ascii=False)
+    for c in "<>&\u2028\u2029":
+        out = out.replace(c, f"\\u{ord(c):04x}")
+    return out
+
+
 def build_page(template, vendor, db, values, title, text, nav, pins=VENDOR_PINS, download=True, quality=False):
-    page = template.read_text(encoding="utf-8").replace("{{TITEL}}", title).replace("{{TEXT}}", text).replace("{{NAV_A}}", nav)
-    page = page.replace("{{NAV_DQ}}", NAV_QUALITY if quality else "")
+    marks = {"TITEL": html.escape(title), "TEXT": html.escape(text), "NAV_A": html.escape(nav), "NAV_DQ": NAV_QUALITY if quality else ""}
+    page = re.sub(r"\{\{(%s)\}\}" % "|".join(marks), lambda m: marks[m.group(1)], template.read_text(encoding="utf-8"))   # texts into the markup: escaped
     head = re.search(r'<link rel="preconnect"[^\n]*\n<link rel="preconnect"[^\n]*\n<link rel="stylesheet" href="https://fonts\.googleapis\.com[^"]*">\n', page)
     scripts = re.search(r'<script src="https://cdnjs[^"]*sql-asm\.js"></script>\n<script src="https://cdnjs[^"]*d3\.min\.js"></script>\n'
                         r'<script src="https://cdn\.jsdelivr\.net[^"]*plot\.umd\.min\.js"></script>\n', page)
@@ -1020,7 +1093,7 @@ def build_page(template, vendor, db, values, title, text, nav, pins=VENDOR_PINS,
         raise SystemExit("sql-asm.js contains </script")
     style = ("<style>/* Nunito (Copyright 2014 The Nunito Project Authors) and Asap (Copyright 2018 The Asap Project Authors), "
              "SIL Open Font License 1.1, https://openfontlicense.org */\n" + fonts_css(vendor, pins, download) + "\n" + PAGE_CSS + "</style>\n")
-    js_values = json.dumps(values, ensure_ascii=False).replace("</", "<\\/")
+    js_values = script_json(values)
     embedded = (f'<script type="application/octet-stream" id="json-db">{base64.b64encode(db).decode("ascii")}</script>\n'
                 "<script>/* sql.js 1.10.3 (asm.js build), MIT licence, https://github.com/sql-js/sql.js; contains SQLite (public domain) */\n" + sqljs + "\n</script>\n"
                 + "<script>" + PAGE_JS.replace("__VALUES__", js_values) + "</script>\n")
@@ -1028,7 +1101,7 @@ def build_page(template, vendor, db, values, title, text, nav, pins=VENDOR_PINS,
     left = re.findall(r"(?:src|href)=\"(https?://[^\"]+)\"", page)
     if left:
         raise SystemExit("external addresses left: " + ", ".join(left))
-    return FRAME.format(title=title.replace("<", "&lt;")) + page + "</body></html>\n"
+    return FRAME.format(title=html.escape(title)) + page + "</body></html>\n"
 
 
 # ===================================================================== main
@@ -1158,10 +1231,12 @@ def main(argv=None):
         "unterdrueckung": {"aktiv": any(l["suppressed"] for l in runs), "laeufe": suppressed_series, "fuss": footer([l["suppressed"] for l in runs])},
     }
     title = args.title or cfg["title"]
-    html = build_page(args.template, args.vendor, db, values, title, cfg["text"], cfg["nav"], download=not args.offline, quality=bool(info["quality"]))
+    page = build_page(args.template, args.vendor, db, values, title, cfg["text"], cfg["nav"], download=not args.offline, quality=bool(info["quality"]))
+    # the leading comment: no "--", "<" or ">" of a title or file name in it (it could end the comment)
+    about = f"{title}: offline dashboard built {built.isoformat(timespec='seconds')} by build_dashboard.py from {', '.join(files)}."
+    about = html.escape(re.sub(r"-{2,}", "-", about), quote=False)
     args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(f"<!-- {title}: offline dashboard built {built.isoformat(timespec='seconds')} by build_dashboard.py from {', '.join(files)}. "
-                           "Aggregates per LE, internal use only. -->\n" + html, encoding="utf-8")
+    args.output.write_text(f"<!-- {about} Aggregates per LE, internal use only. -->\n" + page, encoding="utf-8")
     print(f"{args.output}  {args.output.stat().st_size / 1048576:.1f} MiB (database {len(db) / 1048576:.2f} MiB); mode {mode}, "
           f"{len(names)} period(s), {len(info['states'])} data state(s), {info['series_values']} time series values, synthetic={'yes' if synthetic else 'no'}")
     for l in runs:

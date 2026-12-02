@@ -70,11 +70,24 @@ entry, **Datenqualität**:
 - **Abfragen**: the notes of the section, the LEs of the source, and every query of the sheet by section and content
   with its sheet row, the Datenkranz paths it reads, the level (what is counted) and the base label, and a summary
   over all LEs. A query opens its values for Gesamt and each LE: per value the share with count/base (values of the
-  schema, then values not in the schema, flagged "nicht im Schema", then `(fehlt)`); fill rates the same way, with the
-  second line per case for fields in lists; counts per unit as a table per LE with n, "mindestens 1", sum, mean,
-  median, quartiles, minimum, maximum; lines without numbers (period, not available) with their note.
+  schema, then values not in the schema, flagged "nicht im Schema", among them the pooled rare ones, then the special
+  lines: empty list, no simple value, not readable, `(fehlt)`); the fields changed by corrections and additions, the
+  episodes and the submission types the same way; fill rates with the second line per case for fields in lists;
+  counts per unit as a table per LE with n, "mindestens 1", sum, mean, median, quartiles, minimum, maximum (durations:
+  the statistics only); lines without numbers (period, not available) with their note.
 - **Füllgrad je LE**: the fill-rate lines × LE as a heat table (switch: the share of `(fehlt)` of the value
   distributions instead), with CSV export.
+
+The section is read by its keys, not by its German texts. Format 2 (`"format": 2`) says what a line is: `query_id`
+(the query, stable across periods and data states; the view groups by it), `fields` (a list of paths), `stat` (a
+statistic of a distribution), `special` (a line that is no value: `missing`, `other`, `empty_list`, `not_simple`,
+`not_readable`, `no_change`, `no_previous`, `no_changes`, `not_available`), `per_case` (the second fill-rate line),
+`in_schema`. A query's address in the page is `#dq/<query_id>` (URL-encoded), the same for every period, data state
+and rebuild; the numbers of earlier pages (`#dq/17`) are still accepted. Format 1 (no `format`: results written before these keys existed) is still read: `normalise_quality`
+in the builder brings it into the shape of format 2 once (marks from the item texts of that version of the script,
+`fields` split, `query_id` built from sheet row, kind and first path as the script builds it), so the page and the
+database (`dq_abfrage.kennung`, `dq_zeile.sonderfall`, `statistik`, `je_fall`, `im_schema`) know one shape only, and the
+same data in both formats gives the same embedded data. Sources of both formats can be mixed in one page.
 
 Numbers are those of the file (count, base, share; nothing is recomputed or rounded again). A cell with base 0 is
 "keine Daten", never 0 %. In an RD result the lines marked `by_diagnosis_code` can have `"<5"` as an LE's count or
@@ -86,6 +99,12 @@ is shown. A source without the section (a result of an older version of the scri
 that selection and links the sources that have it; if no source has it, the page has no such entry. Only the
 aggregates of the section are embedded (tables `dq_*` of the database); every text of it reaches the page as a text
 node.
+
+Texts never become markup: the database is embedded as base64; the few values the builder hands the page as
+JavaScript (notes of the result, titles of the key figures, names of the sources) are JSON with `<`, `>` and `&`
+written as `\u` escapes (`script_json`), so no `</script>`, `<!--`, `<script`, `-->` or `]]>` of a text can end or
+re-interpret the block, and parsing gives back the texts unchanged; title and file names are escaped where the
+builder writes them into the markup and the leading comment.
 
 ## Privacy
 
@@ -150,3 +169,7 @@ The embedded copies keep their licence notes; the page footer names them.
 
 The page was tested in headless Chrome (file://, network blocked, light and dark, 1440 and 400 px wide): every view,
 period and data state, no console messages, no network requests. Safari and Firefox were not tested automatically.
+The view "Datenqualität" was tested with Playwright (the script is not part of the repository) on pages built from
+synthetic results of both formats: in Chromium every number of every query, the period and data-state switches, the
+LE comparison with its CSV, the search, hostile texts, 400 and 1440 px, light and dark; in Firefox and WebKit
+rendering and numbers of one query per kind of line, navigation, hostile texts and the layout.

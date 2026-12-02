@@ -809,13 +809,13 @@ def write_csv(path, result, delimiter=";"):
         writer.writerow(["LE", "Zeitraum", "Block", "Kennzahl", "Wert", "Bezug", "Nenner", "Anteil_%",
                          "Median", "Q1", "Q3", "n"])
         for r in result["rows"]:
-            writer.writerow([result["labels"][r["le"]], r["period"], r["block"], r["item"], fmt(r["value"]),
+            writer.writerow([rdm.dq.text_cell(result["labels"][r["le"]]), r["period"], r["block"], r["item"], fmt(r["value"]),
                              r["base_label"] or "", fmt(r["base"]), fmt(r["percent"]),
                              fmt(r["median"]), fmt(r["q1"]), fmt(r["q3"]), fmt(r["n"])])
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     parser.add_argument("input", help="result JSON of export-datenkranz, or a JSON list of submissions")
     parser.add_argument("--from", dest="start", type=date.fromisoformat,
                         help="initial (block Einreichungen: any submission) submitted on or after (YYYY-MM-DD)")

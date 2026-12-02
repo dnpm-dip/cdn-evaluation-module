@@ -232,7 +232,7 @@ def cases(result):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     parser.add_argument("input", help="result JSON of export-datenkranz (or a JSON list of submissions)")
     parser.add_argument("--period", choices=(QUARTER, MONTH), default=QUARTER,
                         help="one matrix per calendar quarter or month of the initial submission (default: %(default)s); "

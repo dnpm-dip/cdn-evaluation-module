@@ -65,7 +65,8 @@ def quality(entities=("Gesamt", "LE-A", "LE-B"), more=0, labels=None, changes=Tr
     line: values in and not in the schema, the pooled rare values, the special lines, changes, episodes, types, fill
     rates (per unit and per case), distributions with and without "mindestens 1"/"Summe", period, not available.
     LE-B has no variants (base 0) and no case with both board dates (n = 0). changes=False: a period without
-    corrections; suppressed=True: "<5" in the line by diagnosis code, as rd_evaluation_matrix.py writes it.
+    corrections; suppressed=True: "<5" in the line by diagnosis code, as rd_evaluation_matrix.py writes it (without: no LE has a
+    count or base of 1 to 4 there, which the dashboard refuses in an RD result).
     """
     c = lambda value, base: {"value": value, "base": base, "percent": round(100 * value / base, 1) if base else None}
     s = lambda value, n: {"value": value, "base": n, "percent": None}
@@ -116,10 +117,10 @@ def quality(entities=("Gesamt", "LE-A", "LE-B"), more=0, labels=None, changes=Tr
     code = ("RD Case", "diagnosisRd")           # two queries of one sheet row, kind and first path: the second one is "#2"
     add(23, *code, "no matching code exists", "enum", "true", (c(30, a + b), c(28, a), c(2, b)), ["case.diagnosisRd.noMatchingCodeExists"], in_schema=True)
     hidden = {"value": "<5", "base": "<5", "percent": None}
-    add(23, *code, "no matching code exists, ohne Orpha-Code", "enum", "true", (c(9, 12), {"value": "<5", "base": 9, "percent": None} if suppressed else c(4, 9),
-                                                                                hidden if suppressed else c(2, 3)),
+    add(23, *code, "no matching code exists, ohne Orpha-Code", "enum", "true", (c(9, 12), {"value": "<5", "base": 9, "percent": None} if suppressed else c(6, 9),
+                                                                                hidden if suppressed else c(0, 0)),
         ["case.diagnosisRd.noMatchingCodeExists", "case.diagnosisRd.diagnoses[].system"], n=2, base="RD-Fälle ohne Orpha-Code", by_code=True, in_schema=True)
-    add(23, *code, "no matching code exists, ohne Orpha-Code", "enum", "false", (c(3, 12), c(3, 9), {"value": 0, "base": "<5", "percent": None} if suppressed else c(0, 3)),
+    add(23, *code, "no matching code exists, ohne Orpha-Code", "enum", "false", (c(3, 12), c(0, 9), {"value": 0, "base": "<5", "percent": None} if suppressed else c(0, 0)),
         ["case.diagnosisRd.noMatchingCodeExists", "case.diagnosisRd.diagnoses[].system"], n=2, base="RD-Fälle ohne Orpha-Code", by_code=True, in_schema=True)
     variants = ("RD Case", "Molecular Report", "Varianten je Fall", "distribution")      # a count per unit: also "mindestens 1" and "Summe"
     add(28, *variants, "mindestens 1", (c(8, a + b), c(8, a), c(0, b)), ["molecular.smallVariants[]"], query="Anzahl", stat="at_least_one")

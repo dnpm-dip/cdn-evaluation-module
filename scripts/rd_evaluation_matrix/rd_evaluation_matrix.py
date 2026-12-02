@@ -324,6 +324,7 @@ REASON_NONE = "kein Grund angegeben"
 REASON_NOT_EXPORTED = "nicht im Export (Spalte reasonResearchConsentMissing fehlt)"
 REASON_LABELS = tuple(DIP_REASONS.values()) + (REASON_OTHER, REASON_NONE, REASON_NOT_EXPORTED)
 NOT_EXPORTED = object()     # SubmissionRow.reason of an input without the column
+UNKNOWN_LE = "?"            # neither site nor submitterId: such cases go to no LE's case file
 
 
 @dataclass
@@ -357,7 +358,9 @@ def submissions_from(data, path="input"):
             raise ValueError(f"{path}: no table 'datenkranz', not a result of export-datenkranz")
 
         def key(r):
-            return json.dumps([r.get("site"), r.get("patient"), r.get("episodeOfCare")])
+            # the resolved LE belongs to the key, also without site: the same patient and episode ids at two LEs
+            # (submitterIds) are two episodes
+            return json.dumps([le_of(r.get("site"), r.get("content")), r.get("patient"), r.get("episodeOfCare")])
 
         exported = "reasonResearchConsentMissing" in (tables["datenkranz"].get("columns") or [])
         rows = [
@@ -377,8 +380,7 @@ def submissions_from(data, path="input"):
         def key(e):
             # the LE belongs to the key: the same local case id at two LEs are two cases; sort_keys makes an
             # object key independent of the order of its fields
-            le = e.get("site") or e["content"].get("metaData", {}).get("submission", {}).get("submitterId")
-            return json.dumps([le, e["case"]], sort_keys=True)
+            return json.dumps([le_of(e.get("site"), e["content"]), e["case"]], sort_keys=True)
 
         exported = any("reasonResearchConsentMissing" in e for e in data)
         return [SubmissionRow(key(e), e.get("submittedAt") or "", e["content"], e.get("site"),
@@ -386,6 +388,12 @@ def submissions_from(data, path="input"):
                 for e in data], []
 
     raise ValueError(f"{path}: neither a result of export-datenkranz nor a list of submissions")
+
+
+def le_of(site, content):
+    """The LE of a submission: the site of the export, else the submitterId, else UNKNOWN_LE"""
+    submission = ((content if isinstance(content, dict) else {}).get("metaData") or {}).get("submission") or {}
+    return str(site or (submission.get("submitterId") if isinstance(submission, dict) else None) or UNKNOWN_LE)
 
 
 def load_linearisation(path):
@@ -456,9 +464,7 @@ class Case:
 
 def leistungserbringer(row):
     """The LE of a submission: the site of the export, else the submitterId"""
-    if row.site:
-        return str(row.site)
-    return str(row.content.get("metaData", {}).get("submission", {}).get("submitterId") or "?")
+    return le_of(row.site, row.content)
 
 
 def build_cases(rows, start=None, end=None):
@@ -1387,7 +1393,7 @@ def write_csv(path, result, delimiter=";"):
         for entity in result["entities"]:
             for r in result["rows"]:
                 v = r["values"][entity]
-                writer.writerow([result["labels"][entity], r["section"], r["item"], r["unit"],
+                writer.writerow([dq.text_cell(result["labels"][entity]), r["section"], r["item"], r["unit"],
                                  fmt(v["value"]), r["base_label"] or "", fmt(v["base"]), fmt(v["percent"])])
 
 
@@ -1405,7 +1411,7 @@ def case_file_paths(output, les):
     """{LE: <output>_faelle_mit_auffaelligkeiten_<LE>.csv}, the LE with characters other than letters, digits, . _ -
     as _; refuses two LEs with the same file (also differing only in case, as on macOS and Windows): one would get the
     other's cases"""
-    paths = {le: f"{output}{CASE_FILE}{re.sub(r'[^A-Za-z0-9._-]', '_', str(le))}.csv" for le in les}
+    paths = {le: f"{output}{CASE_FILE}{re.sub(r'[^A-Za-z0-9._-]', '_', str(le))}.csv" for le in les if le != UNKNOWN_LE}
     seen = {}
     for le, path in paths.items():
         other = seen.setdefault(path.lower(), le)
@@ -1423,13 +1429,25 @@ def write_case_files(paths, issues, labels, delimiter=";"):
             writer.writerow(["Prüfung", "LE", "Fall", "Einreichung (tanC)", "Detail"])
             for p in issues:
                 if p["le"] == le:
-                    writer.writerow([p["problem"], labels.get(le, le), p["case"], p["tan"] or "", p["detail"]])
+                    writer.writerow([p["problem"], *map(dq.text_cell, (labels.get(le, le), p["case"], p["tan"] or "", p["detail"]))])
+
+
+def refuse_earlier_case_files(output):
+    """Refuses an output stem with case files of an earlier run beside it (<output>_faelle_mit_auffaelligkeiten_*, the
+    <output>_rueckfragen* of versions before 12/2026): the new outputs would sit next to identifiable files"""
+    folder, stem = os.path.split(output)
+    old = sorted(f for f in (os.listdir(folder or ".") if os.path.isdir(folder or ".") else ())
+                 if f.startswith(stem + CASE_FILE) or f.startswith(stem + "_rueckfragen"))
+    if old:
+        raise SystemExit(f"case files of an earlier run beside {output}: {', '.join(old[:3])}{', …' if len(old) > 3 else ''}; "
+                         "remove them or use another --output (monthly_matrices.py: --replace or another --output-dir)")
 
 
 def write_outputs(output, result, delimiter=";", xlsx=False, issues=None):
     """The JSON, the CSV and the workbook (xlsx) of a result, as main writes them, and with issues (the cases with
     issues of run, --export-case-ids-with-issues) the case files per LE; a file of them written before an error is
     removed again. Returns the paths"""
+    refuse_earlier_case_files(output)
     cases = None if issues is None else case_file_paths(
         output, list(dict.fromkeys(result["entities"][1:] + [p["le"] for p in issues])))
     paths = [f"{output}.json", f"{output}.csv"] + [f"{output}.xlsx"] * xlsx + list((cases or {}).values())
@@ -1462,7 +1480,7 @@ EXPORT_HELP = ("also write the cases with issues (plausibility checks) with thei
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     parser.add_argument("input", help="result JSON of export-datenkranz, or a JSON list of submissions")
     parser.add_argument("--orphanet", help="Orphadata linearisation, en_product7.xml (needed for the disease groups)")
     parser.add_argument("--from", dest="start", type=date.fromisoformat, help="initial submitted on or after (YYYY-MM-DD)")
@@ -1490,6 +1508,7 @@ def main(argv=None):
     if args.rueckfragen_per_le:
         print(IGNORED_RUECKFRAGEN, file=sys.stderr)
 
+    refuse_earlier_case_files(args.output)
     rows, failures = load_submissions(args.input)
     heads = load_linearisation(args.orphanet) if args.orphanet else None
     issues = [] if args.export_case_ids_with_issues else None

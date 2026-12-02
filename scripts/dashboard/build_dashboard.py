@@ -57,6 +57,9 @@ from collections import defaultdict
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "data_quality_mvh"))
+import data_quality_mvh as dq   # noqa: E402  (the value lists of the schema, the identifier guard)
+
 TEMPLATE = HERE / "template.html"
 TOTAL = "Gesamt"
 # the counts of the plausibility checks: no distribution, no key figure; "Rückfragen an LE (…)" in results before 12/2026
@@ -405,9 +408,20 @@ def series_blocks(series, cases_item):
 # ===================================================================== mode datenkranz
 ID_LIKE = re.compile(r"(^id|Id(?=[A-Z]|$)|ID|_id|^tan|Tan(?=[A-Z]|$)|tanC|^patient|identifier|[Aa]ddress|[Nn]ame$|[Cc]omment|[Nn]ote|[Tt]ext$|[Dd]escription)")
 DATE_VALUE = re.compile(r"^\d{4}-\d{2}(-\d{2})?([T ][0-9:.]+(Z|[+-]\d{2}:?\d{2})?)?$")
-# a value label is published only for code-like strings (no blanks, at most 40 characters: codes, enum values, ICD,
-# ORPHA, OPS, ATC); any other string of a field (free text, a remark, a name) is counted as filled only
-CODE_VALUE = re.compile(r"^[A-Za-z0-9_.:+/\-]{1,40}$")
+# values are published only for the enum fields of the schema (the value lists of data_quality_mvh.py, a few more
+# below), true/false, and the diagnosis codes; a value outside the field's list is named only from 3 cases at 2 LEs on,
+# with at most 24 characters and fewer than 4 digits (dq.identifier_like), else pooled. Every other field (codes,
+# references, identifiers, free text) is counted as filled only.
+ENUM_VALUES = {}
+for _f in dq.fields():
+    if _f.kind in (dq.ENUM, dq.TYPES) and not _f.get:
+        for _p in _f.paths:
+            ENUM_VALUES.setdefault(_p, set()).update(_f.known)
+for _p, _known in (("metaData.gender", ("male", "female", "other", "unknown")), ("metaData.coverageType", ("GKV", "PKV")),
+                   ("metaData.researchConsents[].noScopeJustification", dq.JUSTIFICATIONS),
+                   ("metaData.mvConsent.scope[].type", ("permit", "deny")), ("metaData.mvConsent.scope[].domain", ())):
+    ENUM_VALUES.setdefault(_p, set()).update(_known)
+OTHER_VALUES = "andere Werte (nicht in der Werteliste, selten oder wie eine Kennung)"
 FREE_TEXT_NAME = re.compile(r"[Rr]emark|[Ff]ree[Tt]ext|[Ff]reitext|[Cc]omment|[Nn]otes?$|[Bb]emerkung")
 MAX_DISTINCT = 30
 USE_CASE = {"rare": "RD", "oncological": "MTB", "hereditary": "MTB"}
@@ -437,20 +451,21 @@ def load_submissions(path):
                 if t.get("name") == "failures" or r.get("content") is None:
                     failed[(r.get("site") or "?", r.get("useCase") or "?")] += 1
                     continue
-                subs.append((json.dumps([r.get("site"), r.get("patient"), r.get("episodeOfCare")]), r.get("site"), r.get("useCase"), r.get("submittedAt"), r["content"]))
+                subs.append(([r.get("patient"), r.get("episodeOfCare")], r.get("site"), r.get("useCase"), r.get("submittedAt"), r["content"]))
     elif isinstance(d, list):
         for r in d:
             if r.get("content") is None:
                 failed[(r.get("site") or "?", r.get("useCase") or "?")] += 1
                 continue
-            subs.append((json.dumps([r.get("site"), r.get("case")]), r.get("site"), r.get("useCase"), r.get("submittedAt"), r["content"]))
+            subs.append(([r.get("case")], r.get("site"), r.get("useCase"), r.get("submittedAt"), r["content"]))
     else:
         raise SystemExit(f"{path}: neither an export-datenkranz result nor a list of submissions")
     out = []
     for key, site, use_case, at, content in subs:
         meta = (content.get("metaData") or {}).get("submission") or {}
-        le = site or meta.get("submitterId") or "?"
+        le = str(site or meta.get("submitterId") or "?")
         uc = use_case or USE_CASE.get(meta.get("diseaseType"), "unbekannt")
+        key = json.dumps([le] + key)        # the resolved LE belongs to the episode, also without site
         out.append({"key": key, "le": le, "uc": uc, "at": str(at or meta.get("date") or ""), "type": meta.get("type") or "unbekannt", "content": content})
     return out, failed
 
@@ -464,7 +479,7 @@ def walk(x, path=""):
         for v in x:
             yield from walk(v, path + "[]")
     elif x is not None and x != "":
-        yield path, x
+        yield dq.schema_path(path), x       # a key that isn't a field name of the schema's kind (an identifier?) as "*"
 
 
 def skipped_name(path):
@@ -523,14 +538,12 @@ def datenkranz_results(subs, failed, min_cell, use_cases):
             continue
         if all(isinstance(v, str) and DATE_VALUE.match(v) for v in vs):
             kind[p] = "date"
-        elif any(isinstance(v, str) and not CODE_VALUE.match(v) for v in vs):
-            kind[p] = "filled"                              # free text: fill rate only, no values
-        elif len(vs) <= MAX_DISTINCT:
-            kind[p] = "enum"
+        elif p in ENUM_VALUES or DIAGNOSIS_CODE_PATH.search(p) or all(isinstance(v, bool) for v in vs):
+            kind[p] = "enum"                                # values of the schema's enum fields, true/false, codes
         elif all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in vs):
             kind[p] = "number"
         else:
-            skipped.add(p)                                  # free text or identifier-like (more than 30 distinct strings)
+            kind[p] = "filled"                              # any other field: fill rate only, no values
     results = []
     for name, ucs, suppressed in use_cases:
         rows, cnt, groups = [], Counter2(), []
@@ -585,15 +598,22 @@ def datenkranz_results(subs, failed, min_cell, use_cases):
             filled = row(section, p, cases_key, "Fälle")
             parts = []
             label = (lambda v: v)
-            if suppressed and kind[p] == "enum" and DIAGNOSIS_CODE_PATH.search(p):
-                # a row per code would show by its name alone that the code occurs: codes of fewer than min_cell
-                # cases in the whole selection are counted together in one row
-                total = defaultdict(int)
-                for _, _, f in cases:
+            if kind[p] == "enum":
+                total, at = defaultdict(int), defaultdict(set)
+                for le, _, f in cases:
                     for v in f.get(p, ()):
                         total[v] += 1
-                rare = {v for v, n in total.items() if n < min_cell}
-                label = (lambda v, rare=rare: OTHER_CODES.format(min_cell=min_cell) if v in rare else v)
+                        at[v].add(le)
+                if DIAGNOSIS_CODE_PATH.search(p):
+                    # a row per code would show by its name alone that the code occurs: codes of fewer than min_cell
+                    # cases in the whole selection are counted together in one row
+                    rare, other = {v for v, n in total.items() if suppressed and n < min_cell}, OTHER_CODES.format(min_cell=min_cell)
+                else:
+                    known = ENUM_VALUES.get(p, ())
+                    rare = {v for v, n in total.items() if not isinstance(v, bool) and str(v) not in known
+                            and (n < dq.MIN_SHOWN or len(at[v]) < 2 or dq.identifier_like(str(v)))}
+                    other = OTHER_VALUES
+                label = (lambda v, rare=rare, other=other: other if v in rare else v)
             if kind[p] in ("enum", "date"):                  # value rows in sorted order (months ascending)
                 seen = sorted({(v[:7] if kind[p] == "date" else label(v)) for _, _, f in cases for v in f.get(p, ())}, key=lambda v: (str(type(v)), str(v)))
                 for v in seen:
@@ -659,8 +679,10 @@ def datenkranz_results(subs, failed, min_cell, use_cases):
                        f"eines LE unterdrückt (<{min_cell}); keine Sekundärunterdrückung, einzelne Werte können sich aus Summen ergeben (Gesamt, die Monate). "
                        "Alle anderen Zahlen (Gesamt, Einreichungen, Fälle, Füllgrade, andere Werte) sind exakt, auch unter 5." if suppressed else
                        "Keine Unterdrückung (Onkologie, Entscheidung der Datenhalter vom 26.11.2026): alle Werte exakt, auch unter 5."),
-                      f"Werte nur bei Feldern mit höchstens {MAX_DISTINCT} verschiedenen kodierten Werten; Datumsfelder als Monate; Freitext nur als Füllgrad. "
-                      f"Nicht ausgewertet (Kennungen, Freitext, mehr als {MAX_DISTINCT} verschiedene Texte): " + (", ".join(sorted(skipped)) or "keine") + "."],
+                      "Werte nur bei den Wertelisten-Feldern des Schemas, true/false und den Diagnosecodes; ein Wert außerhalb der Werteliste "
+                      f"nur ab {dq.MIN_SHOWN} Fällen bei mindestens 2 LE, mit höchstens 24 Zeichen und weniger als 4 Ziffern, sonst unter "
+                      f"'{OTHER_VALUES}'. Datumsfelder als Monate; alle anderen Felder nur als Füllgrad; ein Schlüssel, der kein Feldname "
+                      "nach Art des Schemas ist, als '*'. Nicht ausgewertet (Kennungen, Freitext): " + (", ".join(sorted(skipped)) or "keine") + "."],
         }
         if suppressed:
             result.update(min_cell=min_cell, suppressed={"primary": primary, "complementary": 0})
@@ -881,6 +903,12 @@ def insert_quality(db, run, s, queries):
             if any(hidden) and not run.get("suppressed", True):
                 raise SystemExit(f"{run['path']}: data_quality, line {r['key']!r}, {e}: suppressed cell, but oncology is not suppressed "
                                  "(decision of the data holders, 26.11.2026)")
+            if (run.get("suppressed", True) and r["by_diagnosis_code"] and e != TOTAL
+                    and any(number(x) is not None and 0 < x < 5 for x in (value, base))):
+                # RD: a line that depends on the diagnosis codes has an LE's count or base of 1 to 4 unsuppressed (as
+                # data_quality_mvh.py writes it standalone): not a section of an RD result, refused
+                raise SystemExit(f"{run['path']}: data_quality, line {r['key']!r}, {e}: a count or base of 1 to 4 in a line by diagnosis "
+                                 "code, not suppressed (RD suppresses these lines as its Orphacode rows)")
             if any(x is not None and number(x) is None and not h for x, h in ((value, hidden[0]), (base, hidden[1]), (percent, None))):
                 raise SystemExit(f"{run['path']}: data_quality, line {r['key']!r}, {e}: value and base must be a number, null or \"<N\", "
                                  f"percent a number or null; found {(value, base, percent)}")
@@ -1158,7 +1186,7 @@ def footer(suppressed):
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     ap.add_argument("sources", nargs="+", metavar="SOURCE", help="[name][@YYYY-MM-DD]=file.json or file.json")
     ap.add_argument("--mode", choices=("rd", "onko", "datenkranz"), help="input kind (default: detected)")
     ap.add_argument("--title", help="heading (default per mode)")

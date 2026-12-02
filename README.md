@@ -121,7 +121,10 @@ in their own systems, not from these outputs. `--rueckfragen-per-le` of earlier 
 `dnpm_evaluation_matrix.py`, `monthly_matrices.py` for the total and every period). It writes the cases with issues
 of each LE into a file of that LE alone, `<output>_faelle_mit_auffaelligkeiten_<LE>.csv` (Prüfung, the category of
 `Plausibilitätsprüfungen (Anzahl Fälle)`; LE; Fall, the case key; Einreichung (tanC); Detail), and no file of all LEs;
-two LEs whose names give the same file name are refused. The files contain case identifiers: each is for the LE
+two LEs whose names give the same file name are refused, and a case whose LE is unknown (neither site nor submitterId)
+goes to no file. A run refuses an output stem with case files of an earlier run beside it (also the
+`_rueckfragen*` of earlier versions): remove them or choose another `--output`. Texts of the export in the CSVs (LE,
+case key, TAN, detail) are written so that a spreadsheet doesn't read them as formulas. The files contain case identifiers: each is for the LE
 concerned only and must not be passed on to anyone else (the scripts say so on stderr). The JSON, CSV, `_zeitreihe.csv`
 and xlsx are the same with and without the option, and the dashboard refuses such a file.
 For a total matrix together with matrices per quarter, use `monthly_matrices.py` (below), not separate runs. `--orphanet` is the Orphadata linearisation
@@ -246,9 +249,11 @@ to 36). Values and paths are those of the BfArM schema, not the spellings of the
   Follow-up-Eintrag, ...) and its base (column `Bezug`, e.g. "RD-Fälle mit Erstmeldung im Zeitraum", "Varianten",
   "Therapieempfehlungen", "Follow-up-Einträge"), and has per column group (Gesamt, each LE) the count, the base and
   the share. Enum fields list all values of the schema, then values not in the schema, then `(fehlt)`. A value not
-  in the schema is listed only if it occurs in at least three cases of the period (at most 60 characters, never an
-  object); rarer ones are counted together as `(andere Werte, jeweils weniger als 3-mal)`, since such a value can be
-  anything, also an identifier put into the wrong field, and the lines go to every LE. Fill rates count the field
+  in the schema is listed only if it occurs in at least three cases of the period and at two LEs or more, has at
+  most 24 characters and fewer than 4 digits (never an object); the others are counted together as
+  `(andere Werte, jeweils weniger als 3-mal)`, since such a value can be anything, also an identifier put into the
+  wrong field, and the lines go to every LE. In row 7 (changed fields) a key of the export that isn't a field name
+  of the schema's kind (camelCase, fewer than 4 digits) is shown as `*`. Fill rates count the field
   the line names (a variant has `genes[].code` if one of its genes has a code). Fill rates
   of fields within a list (the variant fields, ...) come at both levels: elements with the field, and cases with at
   least one such element. Complex biomarkers are per case. Counts per unit (variants per case in total and by

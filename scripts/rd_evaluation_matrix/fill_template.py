@@ -114,6 +114,14 @@ def new_template(result, path):
 # Fill
 # ---------------------------------------------------------------------------------------------
 
+def text(cell, value):
+    """A text of the result as text, never as formula (openpyxl reads "=..." as one)"""
+    cell.value = value
+    if isinstance(value, str) and cell.data_type == "f":
+        cell.data_type = "s"
+    return cell
+
+
 def copy_style(dst, src):
     for attr in ("font", "fill", "border", "alignment", "number_format"):
         setattr(dst, attr, copy(getattr(src, attr)))
@@ -142,13 +150,13 @@ def fill_matrix(ws, result, field):
         if col > style_col:
             copy_style(ws.cell(HEADER_ROW, col), ws.cell(HEADER_ROW, style_col))
             ws.column_dimensions[get_column_letter(col)].width = ws.column_dimensions[get_column_letter(style_col)].width
-        ws.cell(HEADER_ROW, col, result["labels"][entity])
+        text(ws.cell(HEADER_ROW, col), result["labels"][entity])
         for r in template_result_rows(result):
             row = rows[r["key"]]
             cell = ws.cell(row, col)
             if col > style_col:
                 copy_style(cell, ws.cell(row, style_col))
-            cell.value = r["values"][entity][field]
+            text(cell, r["values"][entity][field])
     if len(result["entities"]) == 1:   # no LE: drop the placeholder
         ws.cell(HEADER_ROW, FIRST_LE_COL).value = None
 
@@ -186,7 +194,7 @@ def fill(wb, result):
 
     ws = wb[NOTES]
     for i, note in enumerate(result["notes"], 2):
-        ws.cell(i, 1, note).alignment = Alignment(wrap_text=True, vertical="top")
+        text(ws.cell(i, 1), note).alignment = Alignment(wrap_text=True, vertical="top")
 
     fill_by_month(wb, result)
 
@@ -205,8 +213,8 @@ def fill_by_month(wb, result):
                 "des Monats in %." + (f" Zellen mit weniger als {result['min_cell']} Fällen unterdrückt."
                                      if result.get("min_cell", 1) > 1 and result.get("suppress_scope", "all") == "all" else ""))
     header = ["Monat", "Grund"] + [result["labels"][e] for e in result["entities"]]
-    for col, text in enumerate(header, 1):
-        cell = ws.cell(4, col, text)
+    for col, label in enumerate(header, 1):
+        cell = text(ws.cell(4, col), label)
         cell.font = Font(bold=True, color="FFFFFF")
         cell.fill = HEADER_FILL
         cell.alignment = Alignment(horizontal="left" if col <= 2 else "center", wrap_text=True)
@@ -216,10 +224,10 @@ def fill_by_month(wb, result):
         ws.cell(i, 2, reason)
         for j, entity in enumerate(result["entities"], 3):
             v = r["values"][entity]
-            text = "" if v["value"] is None else str(v["value"])
+            shown = "" if v["value"] is None else str(v["value"])
             if v.get("percent") is not None:
-                text += f" ({str(v['percent']).replace('.', ',')})"
-            ws.cell(i, j, text).alignment = Alignment(horizontal="right")
+                shown += f" ({str(v['percent']).replace('.', ',')})"
+            text(ws.cell(i, j), shown).alignment = Alignment(horizontal="right")
     ws.column_dimensions["A"].width = 10
     ws.column_dimensions["B"].width = 40
     for j in range(3, len(header) + 1):
@@ -229,7 +237,7 @@ def fill_by_month(wb, result):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     parser.add_argument("result", help="result JSON of rd_evaluation_matrix.py")
     parser.add_argument("template", help="the Auswertematrix template (.xlsx)")
     parser.add_argument("--output", default="Auswertmatrix_filled.xlsx", help="filled copy (default: %(default)s)")

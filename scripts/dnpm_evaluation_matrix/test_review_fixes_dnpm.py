@@ -1,0 +1,109 @@
+"""Tests of the fixes after the reviews of 02.12.2026 (oncology matrix), synthetic data only:
+python3 -m unittest discover -s scripts/dnpm_evaluation_matrix"""
+
+import contextlib
+import csv
+import io
+import json
+import os
+import tempfile
+import unittest
+
+import dnpm_evaluation_matrix as dm
+from test_dnpm_evaluation_matrix import REFERENCE, datenkranz, get, row
+
+
+def export(rows, failures=()):
+    """An export-datenkranz result"""
+    return {"tables": [{"name": "datenkranz", "rows": list(rows)}, {"name": "failures", "rows": list(failures)}]}
+
+
+def export_row(content, patient="p1", episode="e1", site=None, submitted_at=None):
+    return {"useCase": "MTB", "site": site, "patient": patient, "episodeOfCare": episode, "content": content,
+            "submittedAt": submitted_at or content["metaData"]["submission"]["date"] + "T10:00:00"}
+
+
+def evaluate(rows, failures=(), start=None, end=None):
+    issues = []
+    return dm.run(rows, list(failures), start, end, REFERENCE, issues=issues), issues
+
+
+def write_export(directory, data):
+    path = os.path.join(directory, "in.json")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    return path
+
+
+def cells(path, delimiter=";"):
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        return [c for line in csv.reader(f, delimiter=delimiter) for c in line]
+
+
+def quiet(function, *args):
+    with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+        return function(*args)
+
+
+CASES = ("Fälle", "Fallzahl gesamt (Episoden mit Erstmeldung)")
+
+
+class PrivacyTests(unittest.TestCase):
+
+    def test_the_episode_key_has_the_resolved_le(self):
+        # no site: the same patient and episode ids at two submitters are two episodes, in the streamed and the parsed input
+        a = datenkranz("TAN-A", submitter="LE-A")
+        b = datenkranz("TAN-B", submitter="LE-B", submitted="2025-03-02")
+        b2 = datenkranz("TAN-B2", type_="correction", submitter="LE-B", submitted="2025-03-05", tnm=("cT2",))
+        data = export([export_row(a), export_row(b), export_row(b2)])
+        with tempfile.TemporaryDirectory() as tmp:
+            streamed = dm.load_submissions(write_export(tmp, data))
+        for rows, failures in (streamed, dm.submissions_from(data)):
+            result, issues = evaluate(rows, failures)
+            self.assertEqual(get(result, *CASES), 2)
+            self.assertEqual([(p["le"], p["tan"]) for p in issues if p["problem"] == dm.P_TNM], [("LE-B", "TAN-B2")])
+
+    def test_no_case_file_for_an_unresolved_le(self):
+        c = datenkranz("TAN-NOBODY", tnm=("cT2",))
+        del c["metaData"]["submission"]["submitterId"]
+        result, issues = evaluate([dm.SubmissionRow("x", "2025-03-01T10:00:00", c)])
+        self.assertIn("?", {p["le"] for p in issues})       # dm.UNKNOWN_LE
+        with tempfile.TemporaryDirectory() as tmp:
+            written = dm.write_outputs(os.path.join(tmp, "out"), result, issues=issues)
+            self.assertEqual([p for p in written if dm.CASE_FILE in p], [])
+            self.assertEqual(sorted(os.listdir(tmp)), ["out.csv", "out.json", "out_zeitreihe.csv"])
+
+    def test_texts_of_the_export_are_no_formulas(self):
+        c = datenkranz("=HYPERLINK(1)", tnm=("cT2",))
+        rows = [dm.SubmissionRow("=case", "2025-03-01T10:00:00", c, "=1+1")]
+        failure = dm.Failure("@LE", "+key", "-TAN", "2025-03-02T10:00:00", "=2+2")
+        result, issues = evaluate(rows, [failure])
+        with tempfile.TemporaryDirectory() as tmp:
+            written = dm.write_outputs(os.path.join(tmp, "out"), result, issues=issues)
+            self.assertTrue([p for p in written if dm.CASE_FILE in p])
+            for path in written:
+                found = [x for x in cells(path) if x[:1] in ("=", "+", "@") or x.startswith("-T")]
+                self.assertEqual(found, [], path)
+            self.assertTrue(any(x.startswith("'=1+1") for x in cells(os.path.join(tmp, "out_zeitreihe.csv"))))
+
+    def test_no_abbreviated_options(self):
+        with self.assertRaises(SystemExit) as caught:
+            quiet(dm.main, ["missing.json", "--export"])
+        self.assertEqual(caught.exception.code, 2)
+
+    def test_refuses_case_files_of_an_earlier_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = write_export(tmp, [{"case": "a", "site": "LE-A", "submittedAt": "2025-03-01", "content": datenkranz("t1")}])
+            out = os.path.join(tmp, "out")
+            for leftover in ("out_faelle_mit_auffaelligkeiten_LE-A.csv", "out_rueckfragen_LE-B.csv"):
+                open(os.path.join(tmp, leftover), "w").close()
+                with self.assertRaises(SystemExit):
+                    quiet(dm.main, [source, "--output", out])
+                self.assertFalse(os.path.exists(out + ".json"))
+                os.remove(os.path.join(tmp, leftover))
+            quiet(dm.main, [source, "--output", out])
+            self.assertTrue(os.path.exists(out + ".json"))
+
+
+if __name__ == "__main__":
+    unittest.main()

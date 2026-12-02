@@ -50,7 +50,7 @@ def fill_all(paths, template, output_dir):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     parser.add_argument("dir", help="--output-dir of monthly_matrices.py")
     parser.add_argument("--matrix", choices=(RD, DNPM, "both"), default="both", help="default: %(default)s")
     parser.add_argument("--rd-template", default=DEFAULT_RD_TEMPLATE, help="default: %(default)s")

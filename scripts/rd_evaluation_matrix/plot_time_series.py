@@ -452,7 +452,7 @@ def page(figure, les, periods, lines, threshold, order):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     parser.add_argument("input", help="CSV of rd_time_series.py")
     parser.add_argument("--order", choices=("level", "trend", "name"), default="level",
                         help="order of the panels (default: %(default)s)")

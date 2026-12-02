@@ -34,10 +34,11 @@ What is counted
 - A fill rate counts the field the line names: a variant has "genes[].code" if one of its genes has a
   code, not if it has a list of genes.
 - Values of the export: an enum field lists the values of the schema, then values the schema doesn't
-  know, but these only if they occur in at least three cases of the period, cut to 60 characters,
-  and never objects or lists; the others are counted together
-  as "(andere Werte, jeweils weniger als 3-mal)". Such a value could be anything, also an identifier
-  put into the wrong field, and the lines go to every LE.
+  know, but these only if they occur in at least three cases of the period and at two LEs or more, have
+  at most 24 characters and fewer than 4 digits, and are no objects or lists; the others are counted
+  together as "(andere Werte, jeweils weniger als 3-mal)". Such a value could be anything, also an
+  identifier put into the wrong field, and the lines go to every LE. The changed fields of row 7 show a
+  key of the export that isn't a name of the schema's kind (camelCase, fewer than 4 digits) as "*".
 - Malformed submissions (a text where an object belongs, null in a list) are counted as far as they
   can be read and never stop the evaluation.
 - LE is metaData.submission.submitterId (of the last state for a case).
@@ -84,6 +85,7 @@ RARE, ONCO = ("rare",), ("oncological", "hereditary")     # metaData.submission.
 TOTAL, WHOLE = "Gesamt", "gesamt"
 BASE = ("Basis",)           # internal: the units a field was counted for; no text, so no value of the export equals it
 MIN_SHOWN = 3               # a value the schema doesn't know is listed from this many cases on, see OTHER
+SCHEMA_KEY = re.compile(r"[a-z][A-Za-z0-9]*")      # a key of the schema's kind (camelCase); others are shown as "*"
 EARLIEST = "earliest"       # Evaluation.episode: the case is dated by its earliest initial submission
 MISSING     = "(fehlt)"
 EMPTY_LIST  = "(leere Liste)"
@@ -637,9 +639,23 @@ def flatten(node, path="", out=None):
     return out
 
 
+def identifier_like(text):
+    """A text that may be an identifier: longer than 24 characters or with 4 digits or more"""
+    return len(text) > 24 or sum(c.isdigit() for c in text) >= 4
+
+
+def schema_path(path):
+    """A path of the export with each key that isn't of the schema's kind (SCHEMA_KEY, fewer than 4 digits) as "*": a
+    key can be anything, also an identifier"""
+    def key(segment):
+        name = segment.replace("[]", "")
+        return segment if SCHEMA_KEY.fullmatch(name) and sum(c.isdigit() for c in name) < 4 else "*" + segment[len(name):]
+    return ".".join(map(key, path.split(".")))
+
+
 def changed_paths(previous, current):
     paths = (set(previous) | set(current)) - DIFF_IGNORED
-    return sorted(p for p in paths if previous.get(p) != current.get(p))
+    return sorted({schema_path(p) for p in paths if previous.get(p) != current.get(p)})
 
 
 # the classes of the fields with `get`
@@ -961,10 +977,12 @@ class Evaluation:
                                                  for e in entities}, "Statistik", stat=STATS[name])
             else:
                 # a value the schema doesn't know could be anything, also an identifier put into the wrong field: it is
-                # listed only if it occurs in MIN_SHOWN cases of the period over all LEs
+                # listed only if it occurs in MIN_SHOWN cases of the period over all LEs, at two LEs or more, and doesn't
+                # look like an identifier (identifier_like)
                 cases = table.get((i, None), {}) if f.kind in (ENUM, TYPES) else None
                 rare = [v for v in counts if v != BASE and v not in f.known and v not in SPECIAL
-                        and sum(cases.get(v, Counter()).values()) < MIN_SHOWN] if cases is not None else []
+                        and (sum(cases.get(v, Counter()).values()) < MIN_SHOWN or identifier_like(v)
+                             or sum(1 for n in counts[v].values() if n) < 2)] if cases is not None else []
                 if rare:
                     counts[OTHER] = sum((counts.pop(v) for v in rare), Counter())
                 for value in ordered(f, counts):
@@ -997,8 +1015,9 @@ NOTES = (
     "Anzahlen je Einheit als Verteilung: Einheiten mit mindestens 1, Summe, Mittelwert, Median, Quartile, Minimum, Maximum; "
     "die Basis ist dort die Zahl der Einheiten.",
     "Werte, die das Schema nicht kennt, stehen nach den Schemawerten, aber nur, wenn sie im Zeitraum in mindestens 3 "
-    f"Fällen vorkommen (höchstens 60 Zeichen); seltenere sind unter '{OTHER}' zusammengefasst, weil ein solcher Wert auch "
-    "eine falsch eingetragene Kennung sein kann. '(fehlt)': Einheit ohne das Feld.",
+    "Fällen und bei mindestens 2 LE vorkommen, höchstens 24 Zeichen und weniger als 4 Ziffern haben; die übrigen sind "
+    f"unter '{OTHER}' zusammengefasst, weil ein solcher Wert auch eine falsch eingetragene Kennung sein kann. '(fehlt)': "
+    "Einheit ohne das Feld. Zeile 7: ein Schlüssel des Exports, der kein Feldname nach Art des Schemas ist, steht als '*'.",
     NOT_SUPPRESSED,
 )
 
@@ -1107,7 +1126,7 @@ def output_paths(output, evaluation, per_le):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     parser.add_argument("export", help="result JSON of export-datenkranz")
     parser.add_argument("--from", dest="start", metavar="DATE", type=date.fromisoformat,
                         help="cases with their earliest initial submission (and submissions with submission:date) at or after DATE (ISO)")

@@ -52,8 +52,8 @@ def result(quality=True):
     }
     if quality:
         evaluation = dq.Evaluation()
-        # a value the schema doesn't know is listed from three cases on
-        cases = [("LE-A", "trioGenome")] + [("LE-A", "=1+1")] * 3 + [("LE-B", "a<b>&\x01c")] * 3
+        # a value the schema doesn't know is listed from three cases at two LEs on
+        cases = [("LE-A", "trioGenome")] + [("LE-A", "=1+1"), ("LE-B", "=1+1"), ("LE-A", "=1+1")] + [("LE-B", "a<b>&\x01c"), ("LE-A", "a<b>&\x01c"), ("LE-B", "a<b>&\x01c")]
         for tan, (le, extent) in enumerate(cases):
             content = {"metaData": {"tanC": tan, "submission": {"date": "2026-02-01", "type": "initial", "submitterId": "ID",
                                                                "diseaseType": "rare"}},

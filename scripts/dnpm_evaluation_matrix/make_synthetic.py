@@ -321,7 +321,7 @@ def make_rd_case(rnd, i, le, initial_date):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     parser.add_argument("--output", default="synthetic-export.json")
     parser.add_argument("--cases", type=int, default=1500)
     parser.add_argument("--rd-cases", type=int, default=0, help="rare disease cases (useCase RD) in the same export (default: none)")

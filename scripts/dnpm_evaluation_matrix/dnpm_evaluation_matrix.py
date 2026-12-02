@@ -489,7 +489,8 @@ class InputFile:
 
     def _export_rows(self, stream):
         def key(r):
-            return json.dumps([r.get("site"), r.get("patient"), r.get("episodeOfCare")])
+            # the resolved LE belongs to the key, also without site: the same ids at two LEs are two episodes
+            return json.dumps([le_of(r.get("site"), r.get("content")), r.get("patient"), r.get("episodeOfCare")])
 
         failures, tables = [], None
         for name in stream.object():
@@ -530,8 +531,7 @@ class InputFile:
         def key(e):
             # the LE belongs to the key: the same local case id at two LEs are two cases; sort_keys makes an
             # object key independent of the order of its fields
-            le = e.get("site") or dig(e.get("content"), "metaData", "submission", "submitterId")
-            return json.dumps([le, e.get("case")], sort_keys=True)
+            return json.dumps([le_of(e.get("site"), e.get("content")), e.get("case")], sort_keys=True)
 
         exported = False
         for _ in stream.array():
@@ -550,7 +550,7 @@ def submissions_from(data, path="input"):
     and failures as InputFile reads them
     """
     def export_key(r):
-        return json.dumps([r.get("site"), r.get("patient"), r.get("episodeOfCare")])
+        return json.dumps([le_of(r.get("site"), r.get("content")), r.get("patient"), r.get("episodeOfCare")])
 
     if isinstance(data, dict) and "tables" in data:
         tables = [t for t in data["tables"] if isinstance(t, dict)] if isinstance(data["tables"], list) else []
@@ -570,8 +570,7 @@ def submissions_from(data, path="input"):
         return rows, failures
     if isinstance(data, list):
         def key(e):
-            le = e.get("site") or dig(e.get("content"), "metaData", "submission", "submitterId")
-            return json.dumps([le, e.get("case")], sort_keys=True)
+            return json.dumps([le_of(e.get("site"), e.get("content")), e.get("case")], sort_keys=True)
 
         entries = [e for e in data if isinstance(e, dict)]
         exported = any(REASON in e for e in entries)
@@ -687,11 +686,17 @@ class Case:
         return initial_submission(self)
 
 
+UNKNOWN_LE = "?"    # neither site nor submitterId: such cases go to no LE's case file
+
+
+def le_of(site, content):
+    """The LE of a submission: the site of the export, else the submitterId, else UNKNOWN_LE"""
+    return str(site or dig(content, "metaData", "submission", "submitterId") or UNKNOWN_LE)
+
+
 def leistungserbringer(row):
     """The LE of a submission: the site of the export, else the submitterId"""
-    if row.site:
-        return str(row.site)
-    return str(dig(row.content, "metaData", "submission", "submitterId") or "?")
+    return le_of(row.site, row.content)
 
 
 def submitted_order(row):
@@ -1913,7 +1918,7 @@ def write_csv(path, result, delimiter=";"):
         for entity in result["entities"]:
             for r in result["rows"]:
                 v = r["values"][entity]
-                writer.writerow([result["labels"][entity], r["section"], r["item"], r["unit"], fmt(v["value"], delimiter),
+                writer.writerow([dq.text_cell(result["labels"][entity]), r["section"], r["item"], r["unit"], fmt(v["value"], delimiter),
                                  r["base_label"] or "", fmt(v["base"], delimiter), fmt(v["percent"], delimiter)])
 
 
@@ -1927,7 +1932,7 @@ def write_series_csv(path, result, delimiter=";"):
             for period in series["periods"]:
                 for r in series["rows"]:
                     v = r["values"][entity][period]
-                    writer.writerow([result["labels"][entity], period, r["section"], r["item"], r["unit"],
+                    writer.writerow([dq.text_cell(result["labels"][entity]), period, r["section"], r["item"], r["unit"],
                                      fmt(v["value"], delimiter), r["base_label"] or "", fmt(v["base"], delimiter),
                                      fmt(v["percent"], delimiter)])
 
@@ -1941,7 +1946,7 @@ def case_file_paths(output, les):
     """{LE: <output>_faelle_mit_auffaelligkeiten_<LE>.csv}, the LE with characters other than letters, digits, . _ -
     as _; refuses two LEs with the same file (also differing only in case, as on macOS and Windows): one would get the
     other's cases"""
-    paths = {le: f"{output}{CASE_FILE}{re.sub(r'[^A-Za-z0-9._-]', '_', str(le))}.csv" for le in les}
+    paths = {le: f"{output}{CASE_FILE}{re.sub(r'[^A-Za-z0-9._-]', '_', str(le))}.csv" for le in les if le != UNKNOWN_LE}
     seen = {}
     for le, path in paths.items():
         other = seen.setdefault(path.lower(), le)
@@ -1959,12 +1964,24 @@ def write_case_files(paths, issues, labels, delimiter=";"):
             writer.writerow(["Prüfung", "LE", "Fall", "Einreichung (tanC)", "Detail"])
             for p in issues:
                 if p["le"] == le:
-                    writer.writerow([p["problem"], labels.get(le, le), p["case"], p["tan"] or "", p["detail"]])
+                    writer.writerow([p["problem"], *map(dq.text_cell, (labels.get(le, le), p["case"], p["tan"] or "", p["detail"]))])
+
+
+def refuse_earlier_case_files(output):
+    """Refuses an output stem with case files of an earlier run beside it (<output>_faelle_mit_auffaelligkeiten_*, the
+    <output>_rueckfragen* of versions before 12/2026): the new outputs would sit next to identifiable files"""
+    folder, stem = os.path.split(output)
+    old = sorted(f for f in (os.listdir(folder or ".") if os.path.isdir(folder or ".") else ())
+                 if f.startswith(stem + CASE_FILE) or f.startswith(stem + "_rueckfragen"))
+    if old:
+        raise SystemExit(f"case files of an earlier run beside {output}: {', '.join(old[:3])}{', …' if len(old) > 3 else ''}; "
+                         "remove them or use another --output (monthly_matrices.py: --replace or another --output-dir)")
 
 
 def write_outputs(output, result, delimiter=";", xlsx=False, issues=None):
     """The JSON, the CSVs and the workbook (xlsx) of a result, as main writes them, and with issues (the cases with
     issues of run, --export-case-ids-with-issues) the case files per LE. Returns the paths"""
+    refuse_earlier_case_files(output)
     cases = None if issues is None else case_file_paths(
         output, list(dict.fromkeys(result["entities"][1:] + [p["le"] for p in issues])))
     with open(f"{output}.json", "w", encoding="utf-8") as f:
@@ -1987,7 +2004,7 @@ EXPORT_HELP = ("also write the cases with issues (plausibility checks) with thei
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     parser.add_argument("input", help="result JSON of export-datenkranz, or a JSON list of submissions")
     parser.add_argument("--from", dest="start", type=date.fromisoformat, help="initial submitted on or after (YYYY-MM-DD)")
     parser.add_argument("--until", dest="end", type=date.fromisoformat, help="initial submitted before (YYYY-MM-DD)")
@@ -2015,6 +2032,7 @@ def main(argv=None):
     if args.cutoff and args.reference_date > args.cutoff:
         parser.error("--reference-date must not be after --cutoff")
 
+    refuse_earlier_case_files(args.output)
     issues = [] if args.export_case_ids_with_issues else None
     result = run_file(InputFile(args.input, progress=True), args.start, args.end, args.reference_date,
                       args.min_medical_days, args.resolution, args.cutoff, issues)

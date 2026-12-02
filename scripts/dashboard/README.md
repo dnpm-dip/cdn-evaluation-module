@@ -54,8 +54,8 @@ its history). Every detail view has the tabs **Stand** and **Verlauf**. Values l
   case is suppressed, so never next to RD or an unknown use case, see Privacy): submissions by type and
   month, cases (episodes with an initial submission, state of the latest non-test submission), episodes without
   initial submission, submissions that could not be converted; for every path of the Datenkranz (generic walk,
-  arrays as `[]`) the share of cases where it is filled, for enum-like fields (at most 30 distinct values) the
-  distribution of values, for dates the months. Months are those of the initial submission (submissions: of the
+  arrays as `[]`) the share of cases where it is filled, for the enum fields of the schema, true/false and the
+  diagnosis codes the distribution of values, for dates the months. Months are those of the initial submission (submissions: of the
   submission itself).
 
 Everything domain specific is a pattern on section and item names in `DOMAINS`; names, sections, distributions and
@@ -123,10 +123,13 @@ builder writes them into the markup and the leading comment.
   "Plausibilitätsprüfungen (Anzahl Fälle)", in older results "Rückfragen an LE (…)").
 - Mode `datenkranz` never outputs case keys, patient or episode ids, TANs, local case ids, free text or identifier-like
   fields: paths with a segment like `id`, `*Id`, `tan*`, `tanC`, `patient`, `identifier`, `address*`, `*name`,
-  `comment`, `note`, `*text`, `description`, `*remark`, `freeText`, `Freitext`, `Bemerkung` are skipped, and so is
-  every text field with more than 30 distinct values. Values are shown only for code-like strings (no blanks, at
-  most 40 characters); a field with any other string (free text) shows its fill rate only, so a single distinct
-  remark never becomes a value label. The skipped paths are listed by name in the notes of the page; the case count
+  `comment`, `note`, `*text`, `description`, `*remark`, `freeText`, `Freitext`, `Bemerkung` are skipped. Values are
+  shown only for an allow-list: the enum fields of the schema (the value lists of `data_quality_mvh.py` and a few
+  more, `ENUM_VALUES`), true/false and the diagnosis codes. A value outside its field's list is named only from 3
+  cases at 2 LEs on, with at most 24 characters and fewer than 4 digits, else pooled; every other field (references,
+  identifiers, codes, free text) shows its fill rate only, so no identifier becomes a value label. A key of the
+  export that isn't a field name of the schema's kind (camelCase, fewer than 4 digits) is shown as `*`. The episode
+  of a submission is keyed by its resolved LE (site, else submitterId), also without site. The skipped paths are listed by name in the notes of the page; the case count
   in the notes is the one shown (suppressed where the cell is).
 - **Suppression applies to rare diseases (SE/RD) only.** By decision of the data holders (26.11.2026) oncology data
   is not suppressed: mode `onko` and the use case MTB of mode `datenkranz` show every value exactly, also below 5, and

@@ -94,6 +94,13 @@ Numbers are those of the file (count, base, share; nothing is recomputed or roun
 base: such a cell is shown hatched with the text of the file, without a share, and is never computed with; an
 oncology result with such a cell is refused. Any other non-numeric cell is refused as well.
 
+Only what `data_quality_mvh.py` writes is embedded: the cells of the declared LEs (`entities`) and texts. A section
+with a cell under another name, a note or label that is no text, a line that is no object, or two different queries
+under one `query_id` stops the build with the file and the reason. In the graphic of a distribution a suppressed cell
+is no number (no marker, no part of the scale), and the axis reaches below 0 for negative values (days between the
+boards). The CSV export and "Tabelle kopieren" of every view write a text so that a spreadsheet doesn't read it as a
+formula (a leading `'` before `=`, `+`, `-`, `@`, tab or line break) and quote a text with a line break of any kind.
+
 Each source (period and data state) keeps its own section; the switches "Zeitraum" and "Datenstand" select which one
 is shown. A source without the section (a result of an older version of the scripts) shows "nicht verfügbar" for
 that selection and links the sources that have it; if no source has it, the page has no such entry. Only the

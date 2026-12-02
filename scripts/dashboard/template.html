@@ -1838,8 +1838,12 @@ function dqWerteTabelle(a, g, d) {
 /* Verteilung je Einheit: Zeilen = alle LE und jeder LE, Spalten = n und die Zeilen der Datei (mindestens 1, Summe, Mittelwert, Median, Quartile, Minimum, Maximum) */
 function dqVerteilungTabelle(a, g, d) {
   const zM = dqStat(g, "median"), zQ1 = dqStat(g, "q1"), zQ3 = dqStat(g, "q3"), band = !!(zM && zQ1 && zQ3), zN = dqZeileN(g);
-  const v = (z, s) => { const w = z && s ? z.w.get(s.spalte) : null; return w && w.wert != null ? w.wert : null; };
-  const max = skalaMax(Math.max(0, ...d.spalten.map((s) => v(zQ3, s) || v(zM, s) || 0)), false), x = (val) => Math.max(0, Math.min(100, (val / max) * 100));
+  /* eine unterdrückte Zelle (Wert oder Basis "<5") ist für die Grafik keine Zahl: kein Marker, kein Beitrag zur Skala */
+  const v = (z, s) => { const w = z && s ? z.w.get(s.spalte) : null; return w && !dqUnt(w) && w.wert != null ? w.wert : null; };
+  const max = skalaMax(Math.max(0, ...d.spalten.map((s) => v(zQ3, s) || v(zM, s) || 0)), false);
+  /* Zeitspannen können negativ sein (Board 2 vor Board 1): die Achse reicht dann unter 0 */
+  const tief = Math.min(0, ...d.spalten.map((s) => { const q = v(zQ1, s), m = v(zM, s); return q != null ? q : m != null ? m : 0; }));
+  const min = tief < 0 ? -skalaMax(-tief, false) : 0, x = (val) => Math.max(0, Math.min(100, ((val - min) / ((max - min) || 1)) * 100));
   const ref = v(zM, d.spalten.find((s) => s.le === DQ_GESAMT)), tb = h("tbody");
   for (const s of d.spalten) {
     const wn = zN.w.get(s.spalte), n = wn ? wn.nenner : null, spur = h("div", { class: "spur" });
@@ -2056,8 +2060,10 @@ function csvText(spalten, zeilen, trenner) {
   const f = (v) => {
     if (v == null) return "";
     if (typeof v === "number") return String(v).replace(".", ",");
-    const s = String(v);
-    return /[";\n\t]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+    /* ein Text einer Auswertung: mit führendem ' , wenn eine Tabellenkalkulation ihn sonst als Formel läse; in
+       Anführungszeichen, wenn er Zelle oder Zeile beenden könnte (auch ein einzelnes CR) */
+    const roh = String(v), s = /^[\t\r\n]|^\s*[=+\-@]/.test(roh) ? "'" + roh : roh;
+    return /[";\r\n\t]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   };
   return [spalten.map(f).join(trenner)].concat(zeilen.map((z) => z.map(f).join(trenner))).join("\r\n");
 }

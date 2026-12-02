@@ -736,6 +736,54 @@ class DataQualityTests(Base):
             with self.assertRaises(SystemExit):
                 self.build("--mode", "rd", self.write("rd.json", matrix() | {"data_quality": bad}))
 
+    def test_only_cells_of_the_declared_les_and_texts_reach_the_page(self):
+        # a section that was edited or extended: nothing of it is embedded, the build stops with the file and the reason
+        def changed(change):
+            section = quality()
+            change(section)
+            return section
+        row = lambda s: next(r for r in s["rows"] if r["values"])
+        bad = {
+            "a cell under a name that is no LE": lambda s: row(s)["values"].update({"SECRET-CASE-17": {"value": 1, "base": 1, "percent": 100.0}}),
+            "a note that is an object": lambda s: s["notes"].append({"case": "SECRET-CASE-42"}),
+            "notes as one text": lambda s: s.update(notes="SECRET-CASE-43"),
+            "a label that is an object": lambda s: s["labels"].update({"LE-A": {"case": "SECRET-CASE-44"}}),
+            "a line that is no object": lambda s: s["rows"].append(None),
+            "a cell that is a number": lambda s: row(s)["values"].update({"LE-A": 3}),
+            "an entity twice": lambda s: s["entities"].append("LE-A"),
+            "an entity that is no text": lambda s: s["entities"].append(7),
+        }
+        for what, change in bad.items():
+            out = Path(self.tmp.name) / "refused.html"
+            with self.assertRaises(SystemExit, msg=what) as e:
+                self.build("--mode", "rd", self.write("rd.json", matrix() | {"data_quality": changed(change)}), "--output", str(out))
+            self.assertIn("rd.json", str(e.exception), what)
+            self.assertNotIn("SECRET", str(e.exception), what)
+            self.assertFalse(out.exists(), what)
+
+    def test_two_queries_under_one_id_are_refused(self):
+        section = quality()
+        first, second = [r for r in section["rows"] if r["kind"] in ("enum", "fill")][0], next(r for r in section["rows"] if r["kind"] == "fill")
+        self.assertNotEqual(first["kind"], second["kind"])
+        for r in section["rows"]:
+            if r["query_id"] == second["query_id"]:
+                r["query_id"] = first["query_id"]
+                r["key"] = f"{r['query_id']}|{r['level']}|{r['item']}|fill"
+        with self.assertRaises(SystemExit) as e:
+            self.build("--mode", "rd", self.write("rd.json", matrix() | {"data_quality": section}))
+        self.assertIn(first["query_id"], str(e.exception))
+
+    def test_the_page_script_guards_its_exports_and_graphics(self):
+        """What only a browser can run (checked there, see the README): here that the code is in the page"""
+        template = (Path(bd.__file__).parent / "template.html").read_text(encoding="utf-8")
+        csv_text = template[template.index("function csvText("):][:900]
+        # a text of a result is written so that a spreadsheet doesn't read it as a formula, and never ends its cell or line
+        self.assertIn(r"/^[\t\r\n]|^\s*[=+\-@]/", csv_text)
+        self.assertIn(r'/[";\r\n\t]/', csv_text)
+        # a suppressed cell is no number for the graphic of a distribution
+        table = template[template.index("function dqVerteilungTabelle("):]
+        self.assertIn("!dqUnt(w) && w.wert != null", table[:1500])
+
 
 class HelperTests(unittest.TestCase):
     def test_period_name(self):

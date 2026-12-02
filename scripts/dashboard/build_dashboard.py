@@ -750,6 +750,25 @@ def quality_section(d, path):
         return None
     if not isinstance(s, dict) or not isinstance(s.get("rows"), list) or not isinstance(s.get("entities"), list):
         raise SystemExit(f"{path}: data_quality without the lists rows and entities (not a section of data_quality_mvh.py)")
+    # only what the script writes: lines with the cells of the declared LEs, and notes that are texts. Anything else
+    # (a cell under another name, an object where a text belongs) isn't an aggregate per LE and must not reach the page
+    bad = lambda what: SystemExit(f"{path}: data_quality: {what} (not a section of data_quality_mvh.py)")
+    entities = s["entities"]
+    if not all(isinstance(e, str) for e in entities) or len(set(entities)) != len(entities):
+        raise bad("entities must be distinct texts")
+    if not isinstance(s.get("notes", []), list) or not all(isinstance(n, str) for n in s.get("notes", [])):
+        raise bad("notes must be a list of texts")
+    if not isinstance(s.get("labels", {}), dict) or not all(isinstance(v, str) for v in s.get("labels", {}).values()):
+        raise bad("labels must be texts")
+    for n, r in enumerate(s["rows"], 1):
+        if not isinstance(r, dict):
+            raise bad(f"line {n} is no object")
+        values = r.get("values")
+        if values is not None and not (isinstance(values, dict) and all(isinstance(v, dict) for v in values.values())):
+            raise bad(f"line {n}: values must be null or an object of cells")
+        other = sorted(set(values or ()) - set(entities) - {TOTAL})
+        if other:
+            raise bad(f"line {n}: cells of {len(other)} columns that aren't among its entities")
     return s if s["rows"] else None
 
 
@@ -822,7 +841,7 @@ def insert_quality(db, run, s, queries):
     where = (run["ds"], run["zr"])
     text = lambda v: "" if v is None else str(v)
     lines = normalise_quality(s)
-    columns = list(dict.fromkeys([TOTAL] + [e for e in s["entities"] if isinstance(e, str)] + [e for r in lines for e in (r["values"] or {})]))
+    columns = list(dict.fromkeys([TOTAL] + s["entities"]))       # the declared LEs (quality_section refuses cells of others)
     labels = s.get("labels") if isinstance(s.get("labels"), dict) else {}
     db.execute("INSERT INTO dq_quelle VALUES (?,?,?,?)", where + (text(s.get("sheet")), json.dumps([text(n) for n in s.get("notes") or []], ensure_ascii=False)))
     db.executemany("INSERT INTO dq_le VALUES (?,?,?,?,?)", [where + (i, e, text(labels.get(e, e))) for i, e in enumerate(columns)])
@@ -830,6 +849,10 @@ def insert_quality(db, run, s, queries):
     for nr, r in enumerate(lines, 1):
         query = own.setdefault(r["query_id"], (r["query_id"], r["sheet_row"], r["section"], r["content"], r["name"], r["query"],
                                                json.dumps(r["fields"], ensure_ascii=False), r["kind"]))
+        if (query[1], query[6], query[7]) != (r["sheet_row"], json.dumps(r["fields"], ensure_ascii=False), r["kind"]):
+            # two queries under one id would be shown as one, the cells of the second under the heading of the first
+            raise SystemExit(f"{run['path']}: data_quality: the query_id {r['query_id']!r} is used for two queries "
+                             f"({query[7]}, sheet row {query[1]} and {r['kind']}, sheet row {r['sheet_row']})")
         if query not in queries:
             queries[query] = len(queries) + 1
             db.execute("INSERT INTO dq_abfrage VALUES (?,?,?,?,?,?,?,?,?)", (queries[query],) + query)

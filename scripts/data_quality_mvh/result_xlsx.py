@@ -38,7 +38,9 @@ STYLES = (
     '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs>'
     '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'
 )
-ILLEGAL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f￾￿]")     # not allowed in XML 1.0
+# not allowed in XML 1.0 (control characters, lone surrogates, U+FFFE and U+FFFF)
+ILLEGAL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+MAX_TEXT = 32767            # characters of a cell
 
 
 def column(n):
@@ -57,7 +59,7 @@ def cell(ref, value, bold):
     if isinstance(value, (int, float)) and not isinstance(value, bool) and value == value and abs(value) != float("inf"):
         return f'<c r="{ref}"{style}><v>{value!r}</v></c>'
     # a text, as inline string: never read as a formula
-    text = escape(ILLEGAL.sub("", str(value)))
+    text = escape(ILLEGAL.sub("", str(value))[:MAX_TEXT])
     return f'<c r="{ref}"{style} t="inlineStr"><is><t xml:space="preserve">{text}</t></is></c>'
 
 
@@ -74,8 +76,10 @@ def sheet_xml(rows, widths):
 def write_xlsx(path, sheets):
     """A workbook of [(sheet name, rows, column widths)]"""
     names = [name for name, _, _ in sheets]
-    if len(set(names)) != len(names) or any(len(n) > 31 or re.search(r"[\[\]:*?/\\]", n) for n in names):
-        raise ValueError(f"sheet names must be unique, at most 31 characters and without []:*?/\\: {names}")
+    if len({n.lower() for n in names}) != len(names) or any(
+            not n or len(n) > 31 or re.search(r"[\[\]:*?/\\]", n) or ILLEGAL.search(n) or n != n.strip("'") for n in names):
+        raise ValueError("sheet names must be unique (whatever the case), 1 to 31 characters, without []:*?/\\ and "
+                         f"control characters, and not start or end with an apostrophe: {names!r}")
     numbers = range(1, len(sheets) + 1)
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("[Content_Types].xml", (

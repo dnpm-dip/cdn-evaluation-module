@@ -33,6 +33,9 @@ def rd_case(extent="trioGenome", **diagnosis):
     return {"diagnosisRd": {"diagnosticExtent": extent, **diagnosis}}
 
 
+TAB_FORMULA = chr(9) + "=2*3"
+
+
 def onco(tan, submission_type="initial", **parts):
     return submission(tan, submission_type, disease="oncological", **parts)
 
@@ -257,24 +260,50 @@ class FieldTests(unittest.TestCase):
     def test_enum_values_of_the_schema_others_and_missing(self):
         rows = [
             row(submission("t1", case=rd_case("trioGenome")), patient="p1"),
-            row(submission("t2", case=rd_case("quadGenome")), patient="p2"),
             row(submission("t3", case={"diagnosisRd": {}}), patient="p3"),
             row(submission("t4"), patient="p4"),
-        ]
+        ] + [row(submission(f"q{i}", case=rd_case("quadGenome")), patient=f"q{i}") for i in range(4)]
         section = evaluate(rows)
-        self.assertEqual(cell(section, 19, "trioGenome"), (1, 4, 25.0))
-        self.assertEqual(cell(section, 19, "duoGenome"), (0, 4, 0.0))
-        self.assertEqual(cell(section, 19, "quadGenome"), (1, 4, 25.0))
-        self.assertEqual(cell(section, 19, dq.MISSING), (2, 4, 50.0))
+        self.assertEqual(cell(section, 19, "trioGenome"), (1, 7, 14.3))
+        self.assertEqual(cell(section, 19, "duoGenome"), (0, 7, 0.0))
+        self.assertEqual(cell(section, 19, "quadGenome"), (4, 7, 57.1))
+        self.assertEqual(cell(section, 19, dq.MISSING), (2, 7, 28.6))
         self.assertEqual([line(section, 19, v)["in_schema"] for v in ("trioGenome", "quadGenome", dq.MISSING)], [True, False, None])
 
+    def test_a_value_the_schema_does_not_know_is_listed_only_from_three_cases_on(self):
+        # it could be anything, also an identifier of a case put into the wrong field: every LE reads these lines
+        def variants(*zygosities):
+            return {"smallVariants": [{"zygosity": z} for z in zygosities]}
+        rows = [row(submission(f"a{i}", case=rd_case("TAN-0815"), molecular=variants("id-7", "id-7", "id-7", "hemi")),
+                    patient=f"a{i}") for i in range(2)]
+        rows += [row(submission(f"b{i}", submitter="ID-B", case=rd_case(f"TAN-{i}"), molecular=variants("homo")), site="LE-B",
+                     patient=f"b{i}") for i in range(3)]
+        evaluation = dq.run(Rows(rows))
+        section = evaluation.section()
+        text = json.dumps(section, ensure_ascii=False)
+        for secret in ("TAN-0815", "TAN-0", "id-7"):       # in two cases, in one case, six times but in two cases
+            self.assertNotIn(secret, text)
+        self.assertEqual(cell(section, 19, dq.OTHER), (5, 5, 100.0))
+        self.assertEqual(cell(section, 19, dq.OTHER, entity="LE-B"), (3, 3, 100.0))
+        self.assertFalse(line(section, 19, dq.OTHER)["in_schema"])
+        self.assertEqual(cell(section, 33, dq.OTHER), (6, 11, 54.5))
+        self.assertEqual(cell(section, 33, "homo"), (3, 11, 27.3))       # in three cases: listed
+        self.assertEqual(cell(section, 33, "hemi"), (2, 11, 18.2))       # a value of the schema: always listed
+        # the file of an LE has the lines of all LEs: none of them shows such a value either
+        self.assertNotIn("TAN-", json.dumps(evaluation.section(entities=[dq.TOTAL, "LE-A"]), ensure_ascii=False))
+        # submission types: from three submissions on
+        odd = [row(submission(f"o{i}", "resend" if i < 3 else "secret-type"), patient=f"o{i}") for i in range(4)]
+        section = evaluate(odd)
+        self.assertEqual((cell(section, 6, "resend"), cell(section, 6, dq.OTHER)), ((3, 4, 75.0), (1, 4, 25.0)))
+        self.assertNotIn("secret-type", json.dumps(section))
+
     def test_only_simple_and_short_values_of_the_export_are_shown(self):
-        cases = [rd_case({"name": "a patient"}), rd_case(["x"]), rd_case("free text " * 10), rd_case(3), rd_case(" ")]
+        cases = [rd_case({"name": "a patient"}), rd_case(["x"])] + [rd_case("free text " * 10)] * 3 + [rd_case(3)] * 3 + [rd_case(" ")] * 3
         section = evaluate([row(submission(f"t{i}", case=c), patient=f"p{i}") for i, c in enumerate(cases)])
-        self.assertEqual(cell(section, 19, dq.NOT_SIMPLE), (2, 5, 40.0))
-        self.assertEqual(cell(section, 19, ("free text " * 10)[:60] + "…"), (1, 5, 20.0))
-        self.assertEqual(cell(section, 19, "3")[0], 1)
-        self.assertEqual(cell(section, 19, "(leer)")[0], 1)
+        self.assertEqual(cell(section, 19, dq.NOT_SIMPLE), (2, 11, 18.2))
+        self.assertEqual(cell(section, 19, ("free text " * 10)[:60] + "…"), (3, 11, 27.3))
+        self.assertEqual(cell(section, 19, "3")[0], 3)
+        self.assertEqual(cell(section, 19, "(leer)")[0], 3)
         self.assertNotIn("a patient", json.dumps(section, ensure_ascii=False))
         self.assertIsNone(line(section, 19, dq.NOT_SIMPLE)["in_schema"])
 
@@ -323,7 +352,7 @@ class FieldTests(unittest.TestCase):
         self.assertEqual(cell(section, 45, "Mittelwert"), (1, 2, None))     # HPO terms per follow-up entry
         self.assertEqual(line(section, 45, "Mittelwert")["level"], "Follow-up-Eintrag")
         self.assertEqual(cell(section, 46, "improved"), (1, 2, 50.0))
-        self.assertEqual(cell(section, 46, "odd"), (1, 2, 50.0))
+        self.assertEqual(cell(section, 46, dq.OTHER), (1, 2, 50.0))      # "odd": a value of one case isn't listed
 
     def test_fill_rate_per_variant_and_per_case(self):
         def variants(*genes):
@@ -374,17 +403,22 @@ class FieldTests(unittest.TestCase):
             row(submission("t5"), patient="p4"),
         ]
         section = evaluate(rows)
-        self.assertEqual(cell(section, 11, dq.PRESENT), (2, 4, 50.0))
-        self.assertEqual(line(section, 11, dq.PRESENT)["base_label"], "Fälle mit Erstmeldung im Zeitraum (Stand der Erstmeldung)")
+        per_initial = "researchConsents[].presentationDate"
+        self.assertEqual(cell(section, 11, dq.PRESENT, per_initial), (2, 4, 50.0))
+        self.assertEqual(line(section, 11, dq.PRESENT, per_initial)["base_label"],
+                         "Fälle mit Erstmeldung im Zeitraum (Stand der Erstmeldung)")
+        # and at its own level: of the consent entries, and of the initial submissions that have entries
+        self.assertEqual(cell(section, 11, dq.PRESENT, per_initial + " je Eintrag"), (2, 4, 50.0))
+        self.assertEqual(cell(section, 11, dq.PRESENT_ANY), (2, 3, 66.7))
         self.assertEqual(cell(section, 12, "2026.0.1"), (1, 4, 25.0))
-        self.assertEqual(cell(section, 12, "0.9"), (1, 4, 25.0))
+        self.assertEqual(cell(section, 12, dq.OTHER), (1, 4, 25.0))
         self.assertEqual(cell(section, 12, dq.MISSING), (2, 4, 50.0))
         self.assertEqual([cell(section, 13, v) for v in (dq.SCOPE, dq.JUSTIFIED, dq.NEITHER)],
                          [(1, 4, 25.0), (2, 4, 50.0), (1, 4, 25.0)])
         self.assertEqual(cell(section, 14, "patient refuses to sign consent"), (1, 3, 33.3))
-        self.assertEqual(cell(section, 14, "other"), (1, 3, 33.3))
+        self.assertEqual(cell(section, 14, dq.OTHER), (1, 3, 33.3))
         self.assertEqual(cell(section, 14, dq.MISSING), (1, 3, 33.3))
-        self.assertEqual(line(section, 14, "other")["base_label"], "researchConsents-Einträge ohne scope (Stand der Erstmeldung)")
+        self.assertEqual(line(section, 14, dq.OTHER)["base_label"], "researchConsents-Einträge ohne scope (Stand der Erstmeldung)")
 
     def test_board_dates_and_the_span_between_them(self):
         def case(tan, patient, first, second, disease="rare"):
@@ -496,7 +530,7 @@ class FieldTests(unittest.TestCase):
         self.assertEqual(cell(section, 62, dq.MISSING), (1, 2, 50.0))
         # preventiveMeasures of the plan and of the follow-ups
         self.assertEqual(cell(section, 109, dq.SUM)[:2], (2, 1))
-        self.assertEqual([cell(section, 109, v) for v in ("noFindings", "malignoma", "benign", dq.MISSING)],
+        self.assertEqual([cell(section, 109, v) for v in ("noFindings", "malignoma", dq.OTHER, dq.MISSING)],
                          [(1, 3, 33.3), (0, 3, 0.0), (1, 3, 33.3), (1, 3, 33.3)])
         # followUpOds[].phenotypes
         self.assertEqual(cell(section, 99, dq.PRESENT, "phenotypes"), (1, 2, 50.0))
@@ -512,6 +546,96 @@ class FieldTests(unittest.TestCase):
         self.assertEqual(cell(section, 58, dq.TOPOGRAPHY[0]), (1, 1, 100.0))
         self.assertEqual(cell(section, 52, dq.PRESENT, "mainDiagnosis.code"), (1, 1, 100.0))
         self.assertEqual(cell(section, 52, dq.PRESENT, "mainDiagnosis.version"), (0, 1, 0.0))
+
+
+class RobustnessTests(unittest.TestCase):
+    """Malformed submissions are counted as far as they can be read; they never stop the evaluation of the others"""
+
+    def test_objects_and_lists_of_another_type(self):
+        good = row(onco("t0", case={"diagnosisOd": {"grading": "1"}}), patient="p0")
+        bad = [
+            onco("t1", case={"diagnosisOd": "unknown"}),
+            onco("t2", case="x", molecular="y", plan=[1], followUp="z"),
+            onco("t3", case={"diagnosisOd": {"tnmClassifications": "T1", "additionalClassification": [None, "x"]}},
+                 followUp={"followUpOds": [None, "x", {"vitalStatus": "living"}]}),
+            submission("t4", case={"diagnosisRd": "unknown"}),
+            submission("t5", case={"diagnosisRd": {"diagnoses": [{"system": {"a": 1}, "code": "1"}, "x", None]}}),
+            {"metaData": {"submission": "broken"}},
+            {"metaData": "broken"},
+            "broken",
+        ]
+        rows = [good] + [{"site": "LE-A", "useCase": "MTB", "patient": f"p{i + 1}", "episodeOfCare": "e", "submittedAt": None,
+                          "content": c} for i, c in enumerate(bad)]
+        section = evaluate(rows)
+        self.assertEqual(cell(section, 4, dq.WITH_INITIAL)[0], 6)
+        self.assertEqual(cell(section, 4, dq.WITHOUT_INITIAL)[0], 3)
+        self.assertEqual(cell(section, 57, "1"), (1, 4, 25.0))
+        self.assertEqual(cell(section, 60, dq.TNM_OR_KEY[3]), (4, 4, 100.0))
+        # every element of a list is a unit, also one that is no object: the lines of a list agree on its base
+        self.assertEqual(cell(section, 97, dq.SUM)[0], 3)
+        self.assertEqual(cell(section, 101, dq.MISSING), (2, 3, 66.7))
+        self.assertEqual(cell(section, 103, dq.DEATH[4]), (2, 3, 66.7))
+        self.assertEqual(cell(section, 23, dq.MISSING, "no matching code exists, ohne Orpha-Code"), (2, 2, 100.0))
+
+    def test_a_field_that_cannot_be_read_does_not_stop_the_run(self):
+        original = dq.onset
+        self.addCleanup(setattr, dq, "onset", original)
+        dq.onset = lambda state: 1 / 0
+        section = evaluate([row(submission("t1", case=rd_case())), row(submission("t2", case=rd_case()), patient="p2")])
+        self.assertEqual(cell(section, 18, dq.NOT_READABLE), (2, 2, 100.0))
+        self.assertEqual(cell(section, 19, "trioGenome"), (2, 2, 100.0))
+
+    def test_a_value_of_the_export_cannot_be_taken_for_the_base(self):
+        rows = [row(submission("t1", case=rd_case("trioGenome"))), row(submission("t2", case=rd_case("(Basis)")), patient="p2")]
+        self.assertEqual(cell(evaluate(rows), 19, "trioGenome"), (1, 2, 50.0))
+
+    def test_without_site_the_submitter_belongs_to_the_episode(self):
+        # the same patient and episode ids at two LEs of an export without site: two cases, not one
+        rows = [row(submission("t1", submitter="ID-A", case=rd_case("singleGenome")), site=None),
+                row(submission("t2", submitter="ID-B", case=rd_case("duoGenome")), site=None)]
+        section = evaluate(rows)
+        self.assertEqual(cell(section, 4, dq.WITH_INITIAL), (2, 2, 100.0))
+        self.assertEqual(cell(section, 19, "singleGenome", entity="ID-A"), (1, 1, 100.0))
+        self.assertEqual(cell(section, 19, "duoGenome", entity="ID-B"), (1, 1, 100.0))
+
+
+class NamedFieldTests(unittest.TestCase):
+    """A fill rate counts the field the line names, not the list that would hold it"""
+
+    def test_an_empty_element_does_not_fill_the_field(self):
+        molecular = {"smallVariants": [{"genes": [{}], "acmgCriteria": [{"modifier": "pm"}]},
+                                       {"genes": [{}, {"code": "HGNC:1"}], "acmgCriteria": [{"value": "PM2"}]}]}
+        plan = {"recommendedStudies": [{"variants": [""]}, {"variants": ["v1"]}]}
+        section = evaluate([row(submission("t1", molecular=molecular, plan=plan))])
+        self.assertEqual(cell(section, 29, dq.PRESENT), (1, 2, 50.0))
+        self.assertEqual(cell(section, 32, dq.PRESENT, "ACMG Class criteria: acmgCriteria"), (1, 2, 50.0))
+        self.assertEqual(cell(section, 40, dq.PRESENT), (1, 2, 50.0))
+        self.assertEqual(line(section, 29, dq.PRESENT)["fields"].split(", ")[0], "molecular.smallVariants[].genes[].code")
+        therapies = [{"substances": [{}]}, {"substances": [{"code": {"system": "atc"}, "name": "A"}]},
+                     {"substances": [{"code": {"code": "L01"}}]}]
+        follow_ups = {"followUpOds": [{"therapies": therapies, "additionalDiagnoses": [{}], "phenotypes": [{}]},
+                                      {"additionalDiagnoses": [{"code": "C34"}], "phenotypes": [{"change": "improved"}]}]}
+        case = {"diagnosisOd": {"additionalClassification": [{}], "tnmClassifications": [{}]},
+                "priorProcedures": [{"substances": [{"code": {}}, {"code": {"code": "L01"}, "name": "A"}]}]}
+        plan = {"recommendedSystemicTherapies": [{"evidenceLevelDetails": [""]}, {"evidenceLevelDetails": ["R"]}]}
+        section = evaluate([row(onco("t1", case=case, followUp=follow_ups, plan=plan))])
+        self.assertEqual(cell(section, 105, dq.PRESENT, "substances[].code"), (1, 3, 33.3))
+        self.assertEqual(cell(section, 105, dq.PRESENT, "substances[].name"), (1, 3, 33.3))
+        self.assertEqual(cell(section, 98, dq.PRESENT), (1, 2, 50.0))
+        self.assertEqual(cell(section, 99, dq.PRESENT, "phenotypes"), (1, 2, 50.0))
+        self.assertEqual(cell(section, 90, dq.PRESENT), (1, 2, 50.0))
+        self.assertEqual(cell(section, 68, dq.SUM)[0], 1)
+        self.assertEqual(cell(section, 69, dq.SUM)[0], 1)
+        self.assertEqual(cell(section, 60, dq.TNM_OR_KEY[3]), (1, 1, 100.0))      # an empty entry is neither TNM nor a key
+
+    def test_the_orpha_code_as_the_matrix_reads_it(self):
+        def case(*codings):
+            return rd_case(diagnoses=[{"system": "icd", "code": "G12"}, *codings])
+        rows = [row(submission("t1", case=case({"system": dq.ORPHANET, "code": "ORPHA:558"})), patient="p1"),
+                row(submission("t2", case=case({"system": dq.ORPHANET, "code": "unknown"})), patient="p2"),
+                row(submission("t3", case=case()), patient="p3")]
+        section = evaluate(rows)
+        self.assertEqual(cell(section, 23, dq.MISSING, "no matching code exists, ohne Orpha-Code"), (2, 2, 100.0))
 
 
 class ChangeTests(unittest.TestCase):
@@ -575,8 +699,7 @@ class OutputTests(unittest.TestCase):
         self.assertIn(["RD Case", "19", "diagnosisRd", "Diagnostic Extent", "Auswertung (Enum)", "case.diagnosisRd.diagnosticExtent",
                        "Fall", "RD-Fälle mit Erstmeldung im Zeitraum", "trioGenome", "2", "3", "66,7", "1", "1", "100,0",
                        "1", "2", "50,0", ""], lines)
-        # a value of the export isn't read as a formula
-        self.assertIn("'=1+1", [l[8] for l in lines])
+        self.assertEqual(next(l[9:12] for l in lines if l[1] == "19" and l[8] == dq.OTHER), ["1", "3", "33,3"])
         self.assertTrue(lines[-1][-1].startswith("1 Submissions des gesamten Exports konnten nicht"))
         # the rows of the sheet that stay in, and the RD variant fields (29 to 36)
         dropped = {8, 9, 17, 22, 38, 76, 77, 78, 79, 80, 81}
@@ -599,10 +722,29 @@ class OutputTests(unittest.TestCase):
         self.assertEqual(trio("out_2026-Q2_LE-A.csv"), ["2", "2", "100,0", "1", "1", "100,0"])
         self.assertEqual(next(l[8] for l in files["out_2026-Q2.csv"] if l[1] == "5"), "2026-Q2")
 
+    def test_a_text_of_the_export_is_not_read_as_a_formula(self):
+        values = ["=1+1", TAB_FORMULA, " -2+3"]
+        rows = [row(submission(f"t{i}", case=rd_case(v)), site="@LE", patient=f"p{i}") for i, v in enumerate(values * 3)]
+        lines = self.run_main(rows)["out.csv"]
+        self.assertEqual([l[8] for l in lines if l[1] == "19" and l[9] == "3"], ["'" + TAB_FORMULA, "' -2+3", "'=1+1"])
+        self.assertEqual(lines[0][12], "'@LE (ID-A)")
+        self.assertEqual(dq.text_cell(""), "")
+        self.assertEqual(dq.text_cell("a-b"), "a-b")
+
     def test_refuses_two_les_with_the_same_file(self):
         rows = [row(submission("t1"), site="LE/1"), row(submission("t2"), site="LE_1", patient="p2")]
         with self.assertRaises(ValueError):
             dq.output_paths("out.csv", dq.run(Rows(rows)), per_le=True)
+
+    def test_refuses_an_le_named_like_a_period(self):
+        # out_2026-Q1.csv would be the file of the LE "2026-Q1" and the file of all LEs for the quarter
+        rows = [row(submission("t1", date="2026-02-01"), site="2026-Q1"), row(submission("t2", date="2026-02-01"), patient="p2")]
+        evaluation = dq.run(Rows(rows), resolution=dq.QUARTER)
+        with self.assertRaises(ValueError):
+            dq.output_paths("out.csv", evaluation, per_le=True)
+        self.assertEqual(len(dq.output_paths("out.csv", evaluation, per_le=False)), 2)
+        paths = [p for p, _, _ in dq.output_paths("out.csv", dq.run(Rows(rows[1:]), resolution=dq.QUARTER), per_le=True)]
+        self.assertEqual(paths, ["out.csv", "out_LE-A.csv", "out_2026-Q1.csv", "out_2026-Q1_LE-A.csv"])
 
     def test_a_changed_export_is_refused(self):
         class Shrinking(Rows):
@@ -611,6 +753,20 @@ class OutputTests(unittest.TestCase):
                 return iter(rows)
         with self.assertRaises(ValueError):
             dq.run(Shrinking([row(submission("t1")), row(submission("t2", "correction"))]))
+
+        class Growing(Rows):       # the second pass has an episode twice: each copy would be a case
+            def rows(self):
+                rows, self._rows = self._rows, self._rows * 2
+                return iter(rows)
+        with self.assertRaises(ValueError):
+            dq.run(Growing([row(submission("t1"))]))
+
+        class Vanishing(Rows):     # an episode of the first pass is missing in the second
+            def rows(self):
+                rows, self._rows = self._rows, self._rows[1:]
+                return iter(rows)
+        with self.assertRaises(ValueError):
+            dq.run(Vanishing([row(submission("t1")), row(submission("t2"), patient="p2")]))
 
 
 if __name__ == "__main__":

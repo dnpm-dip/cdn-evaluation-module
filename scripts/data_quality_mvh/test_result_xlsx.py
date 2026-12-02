@@ -52,7 +52,9 @@ def result(quality=True):
     }
     if quality:
         evaluation = dq.Evaluation()
-        for le, tan, extent in (("LE-A", "t1", "trioGenome"), ("LE-A", "t2", "=1+1"), ("LE-B", "t3", "a<b>&\x01c")):
+        # a value the schema doesn't know is listed from three cases on
+        cases = [("LE-A", "trioGenome")] + [("LE-A", "=1+1")] * 3 + [("LE-B", "a<b>&\x01c")] * 3
+        for tan, (le, extent) in enumerate(cases):
             content = {"metaData": {"tanC": tan, "submission": {"date": "2026-02-01", "type": "initial", "submitterId": "ID",
                                                                "diseaseType": "rare"}},
                        "case": {"diagnosisRd": {"diagnosticExtent": extent}}}
@@ -99,7 +101,7 @@ class XlsxTests(unittest.TestCase):
         rows = r["data_quality"]["rows"]
         n = next(i for i, x in enumerate(rows) if x["sheet_row"] == 19 and x["item"] == "trioGenome") + 2
         self.assertEqual([sheet.get(f"{result_xlsx.column(c)}{n}") for c in (0, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17)],
-                         [19, "Fall", "RD-Fälle mit Erstmeldung im Zeitraum", "trioGenome", 1, 3, 33.3, 1, 2, 50.0, 0, 1, 0.0])
+                         [19, "Fall", "RD-Fälle mit Erstmeldung im Zeitraum", "trioGenome", 1, 7, 14.3, 1, 4, 25.0, 0, 3, 0.0])
         # every line of the section, and the lines without counts as text only
         self.assertEqual(max(int(ref[1:]) for ref in sheet if ref[0] == "A" and ref[1:].isdigit()), len(rows) + 1)
         n = next(i for i, x in enumerate(rows) if x["kind"] == dq.PERIOD) + 2
@@ -126,8 +128,19 @@ class XlsxTests(unittest.TestCase):
     def test_a_result_without_the_section(self):
         self.assertEqual(list(read_xlsx(self.write(result(quality=False)))), ["Anzahl", "Basis", "Anteil %", "Hinweise"])
 
+    def test_texts_no_xml_and_no_cell_can_hold(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = os.path.join(tmp.name, "x.xlsx")
+        lone = chr(0xD83D)                      # half of a surrogate pair, as an escaped one in a JSON gives it
+        result_xlsx.write_xlsx(path, [("a", [["h"], ["x" + lone + "y"], ["z" * 40000], [True], [float("nan")]], [])])
+        cells = read_xlsx(path)["a"]
+        self.assertEqual(cells["A2"], "xy")
+        self.assertEqual(len(cells["A3"]), result_xlsx.MAX_TEXT)
+        self.assertEqual((cells["A4"], cells["A5"]), ("True", "nan"))
+
     def test_refuses_bad_sheet_names(self):
-        for names in (["a", "a"], ["x" * 32], ["a/b"]):
+        for names in (["a", "a"], ["x" * 32], ["a/b"], ["Anzahl", "anzahl"], ["a" + chr(1)], [""], ["'a"]):
             with self.assertRaises(ValueError):
                 result_xlsx.write_xlsx(os.devnull, [(n, [["h"]], []) for n in names])
 

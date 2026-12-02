@@ -235,7 +235,11 @@ to 36). Values and paths are those of the BfArM schema, not the spellings of the
 - **Level and base**: every line names what it counts (column `Ebene`: Fall, Variante, Empfehlung,
   Follow-up-Eintrag, ...) and its base (column `Bezug`, e.g. "RD-Fälle mit Erstmeldung im Zeitraum", "Varianten",
   "Therapieempfehlungen", "Follow-up-Einträge"), and has per column group (Gesamt, each LE) the count, the base and
-  the share. Enum fields list all values of the schema, then values not in the schema, then `(fehlt)`. Fill rates
+  the share. Enum fields list all values of the schema, then values not in the schema, then `(fehlt)`. A value not
+  in the schema is listed only if it occurs in at least three cases of the period (at most 60 characters, never an
+  object); rarer ones are counted together as `(andere Werte, jeweils weniger als 3-mal)`, since such a value can be
+  anything, also an identifier put into the wrong field, and the lines go to every LE. Fill rates count the field
+  the line names (a variant has `genes[].code` if one of its genes has a code). Fill rates
   of fields within a list (the variant fields, ...) come at both levels: elements with the field, and cases with at
   least one such element. Complex biomarkers are per case. Counts per unit (variants per case in total and by
   type, recommendations, prior procedures and follow-ups per case, HPO terms per follow-up, variants per study
@@ -258,8 +262,14 @@ The same queries are part of the results of the two matrix scripts: `rd_evaluati
 RD rows for its cases and `dnpm_evaluation_matrix.py` the metadata and oncology rows (diseaseType oncological and
 hereditary, as its matrix) under `data_quality` of the result JSON, for the same period and LEs as the matrix, by
 calling `data_quality_mvh.py`; the workbook (`--xlsx`) has them as sheet `Datenqualität` and the dashboard as view
-"Datenqualität". The section counts every episode with a dated initial submission, also a case the matrix lists as
-not evaluable in its Rückfragen. It is exact, except the two lines of row 23 named above in the RD result.
+"Datenqualität". Its cases are dated as in the matrix it belongs to (RD: by the first initial submission sent;
+oncology: by the earliest one, a submission without `metaData.submission.date` by the time of the export). The
+section counts every episode with a dated initial submission, also a case the matrix lists as not evaluable in its
+Rückfragen, so its case count can be higher than that of the matrix; its notes say this, and for RD also that
+variants and recommendations are those of the last state described above, while the matrix reads the variants of the
+latest submission and the recommendations of all submissions. The columns are the LEs of the matrix: submissions
+(rows 6 and 7) of an LE without a case or Rückfrage in the period are in Gesamt only. It is exact, except the two
+lines of row 23 named above in the RD result.
 Tests: `python3 -m unittest discover -s scripts/data_quality_mvh`.
 
 The RD and oncology matrices for a whole period together with one matrix per calendar quarter (one evaluation

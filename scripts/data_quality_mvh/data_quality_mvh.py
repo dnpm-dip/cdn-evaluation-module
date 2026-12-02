@@ -31,6 +31,15 @@ What is counted
   per case, ...) are given as distribution: units with at least one, sum, mean, median, quartiles,
   minimum, maximum, with the number of units as base.
 - Research consents (rows 11 to 14) are evaluated in the state of the initial submission.
+- A fill rate counts the field the line names: a variant has "genes[].code" if one of its genes has a
+  code, not if it has a list of genes.
+- Values of the export: an enum field lists the values of the schema, then values the schema doesn't
+  know, but these only if they occur in at least three cases of the period (submissions for the
+  submission types), cut to 60 characters, and never objects or lists; the others are counted together
+  as "(andere Werte, jeweils weniger als 3-mal)". Such a value could be anything, also an identifier
+  put into the wrong field, and the lines go to every LE.
+- Malformed submissions (a text where an object belongs, null in a list) are counted as far as they
+  can be read and never stop the evaluation.
 - LE is metaData.submission.submitterId (of the last state for a case).
 
 No suppression of small counts: by the rule of the project only rows by diagnosis code are
@@ -73,13 +82,17 @@ TYPES, CHANGES, EPISODES, PERIOD, NOT_AVAILABLE = "types", "changes", "episodes"
 RARE, ONCO = ("rare",), ("oncological", "hereditary")     # metaData.submission.diseaseType
 
 TOTAL, WHOLE = "Gesamt", "gesamt"
-BASE = "(Basis)"            # internal: the units a field was counted for
+BASE = ("Basis",)           # internal: the units a field was counted for; no text, so no value of the export equals it
+MIN_SHOWN = 3               # a value the schema doesn't know is listed from this many cases on, see OTHER
+EARLIEST = "earliest"       # Evaluation.episode: the case is dated by its earliest initial submission
 MISSING     = "(fehlt)"
 EMPTY_LIST  = "(leere Liste)"
 PRESENT     = "Eingabe"
 NOT_PRESENT = "keine Eingabe"
 PRESENT_ANY = "Eingabe in mindestens einem Eintrag"
 NOT_SIMPLE  = "(kein einfacher Wert)"
+OTHER       = "(andere Werte, jeweils weniger als 3-mal)"
+NOT_READABLE = "(nicht auswertbar)"
 NO_CHANGE   = "(keine Änderung)"
 NO_PREVIOUS = "(keine vorherige Submission im Export)"
 NO_CHANGES  = "(keine Korrekturen/Ergänzungen im Zeitraum)"
@@ -154,7 +167,8 @@ class Field:
     name: str                 # column B "Datenkranz-Feldname"
     result: str               # column E "Ausleitung an BfArM", else C "angezeigtes Ergebnis"
     kind: str
-    paths: tuple = ()         # JSON paths in the Datenkranz, "[]" marking lists
+    paths: tuple = ()         # JSON paths in the Datenkranz, "[]" marking lists; FILL: "unit|path below it" for a
+                              # field counted as filled per unit if any value below it is (shown with "." for "|")
     known: tuple = ()         # the values the schema allows, or the classes of `get`
     disease: tuple = None     # only cases of these disease types
     get: object = None        # instead of reading the paths: state -> the values, one per unit (the case if not said otherwise)
@@ -166,8 +180,11 @@ class Field:
     note: str = ""
 
     def __post_init__(self):
-        self.paths = (self.paths,) if isinstance(self.paths, str) else tuple(self.paths)
-        self.split = [(p.split(".")[:-1], p.split(".")[-1].removesuffix("[]"), p.endswith("[]")) for p in self.paths]
+        paths = (self.paths,) if isinstance(self.paths, str) else tuple(self.paths)
+        self.paths = tuple(p.replace("|", ".") for p in paths)
+        # (the unit's path, the field in it or the path below it, whether the field is a list)
+        self.split = [(p.split("|")[0].split("."), p.split("|")[1].split("."), False) if "|" in p else
+                      (p.split(".")[:-1], p.split(".")[-1].removesuffix("[]"), p.endswith("[]")) for p in paths]
         self.in_list = any(s.endswith("[]") for container, _, _ in self.split for s in container)
 
     def unit(self):
@@ -203,8 +220,8 @@ def fields():
     def O(row, content, name, result, kind, paths=(), known=(), **more):
         return Field(row, onco, content, name, result, kind, paths, known, ONCO, **more)
 
-    def variants(lists, leaf=None):
-        return tuple(f"molecular.{v}[]" + (f".{leaf}" if leaf else "") for v in lists)
+    def variants(lists, leaf=""):
+        return tuple(f"molecular.{v}[]" + (leaf if leaf.startswith("|") else f".{leaf}" if leaf else "") for v in lists)
 
     out = [
         M(4, "ID des Leistungserbringers", "submission:submitterId", "je eine separate Datei pro LE", EPISODES,
@@ -224,6 +241,8 @@ def fields():
         M(11, "Forschungseinwilligung", "researchConsents[].presentationDate", "ist es ausgefüllt pro Initialmeldung: Anzahl",
           ENUM, f"{consents}.presentationDate", (PRESENT, NOT_PRESENT), initial=True,
           get=lambda s: [PRESENT if any(filled(c.get("presentationDate")) for c in research_consents(s)) else NOT_PRESENT]),
+        M(11, "Forschungseinwilligung", "researchConsents[].presentationDate je Eintrag", "ist es ausgefüllt", FILL,
+          f"{consents}.presentationDate", initial=True),
         M(12, "Forschungseinwilligung", "researchConsents[].schemaVersion", "Verteilung", ENUM, f"{consents}.schemaVersion",
           SCHEMA_VERSIONS, initial=True),
         M(13, "Forschungseinwilligung", "researchConsents[].scope", "ist das scope-Feld ausgefüllt; scope + noScopeJustification = 100 %",
@@ -263,10 +282,10 @@ def fields():
         R(27, "Molecular Report", "Varianten je Fall", "Varianten pro Fall, gesamt/LE", DIST, variants(RD_VARIANTS)),
         *(R(28, "Molecular Report", f"Varianten je Fall: {v}", "Varianten pro Fall, aufgeschlüsselt nach Typ", DIST, variants([v]))
           for v in RD_VARIANTS),
-        R(29, "Molecular Report", "Genes Code", often, FILL, variants(RD_VARIANTS, "genes")),
+        R(29, "Molecular Report", "Genes Code", often, FILL, variants(RD_VARIANTS, "|genes[].code")),
         R(30, "Molecular Report", "cDNA Change", often, FILL, variants(RD_VARIANTS, "cdnaChange")),
         R(31, "Molecular Report", "Protein change", often, FILL, variants(RD_VARIANTS, "proteinChange")),
-        R(32, "Molecular Report", "ACMG Class criteria: acmgCriteria", often, FILL, variants(RD_VARIANTS, "acmgCriteria")),
+        R(32, "Molecular Report", "ACMG Class criteria: acmgCriteria", often, FILL, variants(RD_VARIANTS, "|acmgCriteria[].value")),
     ]
     for row, name, leaf, known in (
             (32, "ACMG Class criteria: acmgClass", "acmgClass", ("1", "2", "3", "4", "5")),
@@ -280,7 +299,7 @@ def fields():
         R(37, "Recommended studies", "Studienempfehlungen je Fall", per_case, DIST, "plan.recommendedStudies[]"),
         R(39, "Recommended studies", "register", ae, ENUM, "plan.recommendedStudies[].register", REGISTERS),
         R(40, "Recommended studies", "Variants", often + " In Bezug auf die Anzahl der Empfehlungen", FILL,
-          "plan.recommendedStudies[].variants"),
+          "plan.recommendedStudies[]|variants[]"),
         R(40, "Recommended studies", "Variants je Studienempfehlung", "Anzahl/Empfehlung (Verteilung)", DIST,
           "plan.recommendedStudies[].variants[]", per="plan.recommendedStudies[]"),
         R(41, "Recommended therapies", "Therapieempfehlungen je Fall", per_case, DIST, "plan.recommendedTherapies[]"),
@@ -327,7 +346,7 @@ def fields():
         O(66, "PriorProcedures", "treatment type", ae, ENUM, "case.priorProcedures[].treatmentType", ("A", "I", "O", "N", "S")),
         O(67, "PriorProcedures", "intention", ae, ENUM, "case.priorProcedures[].intention", ("K", "P", "S", "X")),
         O(68, "PriorProcedures", "substances[].code: Substanzen mit Code je Fall", "Anzahl/Fall", DIST,
-          "case.priorProcedures[].substances[].code"),
+          "case.priorProcedures[].substances[].code.code"),
         O(69, "PriorProcedures", "substances[].name: Substanzen mit Namen je Fall", "Anzahl/Fall", DIST,
           "case.priorProcedures[].substances[].name"),
         O(70, "PriorProcedures", "terminationReasonOB", ae, ENUM, "case.priorProcedures[].terminationReasonOBDS", TERMINATION),
@@ -350,7 +369,7 @@ def fields():
         O(88, "recommendedSystemicTherapies", "Therapieempfehlungen je Fall", per_case, DIST, "plan.recommendedSystemicTherapies[]"),
         O(89, "recommendedSystemicTherapies", "evidenceLevel", ae, ENUM, "plan.recommendedSystemicTherapies[].evidenceLevel", EVIDENCE_LEVELS),
         O(90, "recommendedSystemicTherapies", "evidenceLevel Detail", "Anzahl/recommended therapy", FILL,
-          "plan.recommendedSystemicTherapies[].evidenceLevelDetails"),
+          "plan.recommendedSystemicTherapies[]|evidenceLevelDetails[]"),
         O(90, "recommendedSystemicTherapies", "evidenceLevel Detail", ae, ENUM,
           "plan.recommendedSystemicTherapies[].evidenceLevelDetails[]", EVIDENCE_DETAILS, note="eine Empfehlung kann mehrere Werte haben"),
         O(91, "recommendedSystemicTherapies", "Therapeutic strategy", ae, ENUM, "plan.recommendedSystemicTherapies[].therapeuticStrategy",
@@ -360,12 +379,13 @@ def fields():
         O(94, "recommendedStudies", "evidenceLevel", ae, ENUM, "plan.recommendedStudies[].evidenceLevel", EVIDENCE_LEVELS),
         O(95, "recommendedStudies", "evidenceLevel Detail", ae, ENUM, "plan.recommendedStudies[].evidenceLevelDetails[]",
           EVIDENCE_DETAILS, note="eine Empfehlung kann mehrere Werte haben"),
-        O(96, "recommendedStudies", "variants", "Füllgrad", FILL, "plan.recommendedStudies[].variants"),
+        O(96, "recommendedStudies", "variants", "Füllgrad", FILL, "plan.recommendedStudies[]|variants[]"),
         O(96, "recommendedStudies", "variants je Studienempfehlung", "Anzahl/recommended study", DIST,
           "plan.recommendedStudies[].variants[]", per="plan.recommendedStudies[]"),
         O(97, "Follow up", "Datum: Follow-up-Einträge je Fall", "Anzahl gesamt, Anzahl Follow-up/Fall", DIST, "followUp.followUpOds[]"),
-        O(98, "Follow up", "additionalDiagnoses", "Füllgrad (keine Kennzahl im Blatt)", FILL, "followUp.followUpOds[].additionalDiagnoses"),
-        O(99, "Follow up", "phenotypes", often, FILL, "followUp.followUpOds[].phenotypes"),
+        O(98, "Follow up", "additionalDiagnoses", "Füllgrad (keine Kennzahl im Blatt)", FILL,
+          "followUp.followUpOds[]|additionalDiagnoses[].code"),
+        O(99, "Follow up", "phenotypes", often, FILL, "followUp.followUpOds[]|phenotypes[]"),
         O(99, "Follow up", "phenotypes[].code", often, FILL, "followUp.followUpOds[].phenotypes[].code"),
         O(100, "Follow up", "phenotypes[].change", often, ENUM, "followUp.followUpOds[].phenotypes[].change", CHANGE),
         O(101, "Follow up", "vitalStatus", ae, ENUM, "followUp.followUpOds[].vitalStatus", VITAL_STATUS),
@@ -374,7 +394,8 @@ def fields():
         *death_fields(O, 103, "Follow up", "followUpOds", "Onkologie-"),
         O(104, "Follow up Therapy", "Therapy start date", "Füllgrad (keine Kennzahl im Blatt)", FILL, "followUp.followUpOds[].therapies[].therapyStartDate"),
         O(104, "Follow up Therapy", "Therapy end date", "Füllgrad (keine Kennzahl im Blatt)", FILL, "followUp.followUpOds[].therapies[].therapyEndDate"),
-        O(105, "Follow up Therapy", "substances[].code/.name", often, FILL, "followUp.followUpOds[].therapies[].substances"),
+        O(105, "Follow up Therapy", "substances[].code", often, FILL, "followUp.followUpOds[].therapies[]|substances[].code.code"),
+        O(105, "Follow up Therapy", "substances[].name", often, FILL, "followUp.followUpOds[].therapies[]|substances[].name"),
         O(106, "Follow up Therapy", "therapyResponse", ae, ENUM, "followUp.followUpOds[].therapies[].therapyResponse", RECIST),
         O(107, "Follow up Therapy", "therapyResponseDate", often, FILL, "followUp.followUpOds[].therapies[].therapyResponseDate"),
         O(108, "Follow up Therapy", "terminationReasonOB", ae, ENUM, "followUp.followUpOds[].therapies[].terminationReasonOBDS", TERMINATION),
@@ -390,7 +411,7 @@ def death_fields(make, row, content, name, cases):
     paths = (f"followUp.{name}[].vitalStatus", f"followUp.{name}[].deathDate")
 
     def entries(state):
-        return [death(e) for e in items(dig(state, "followUp", name)) if isinstance(e, dict)]
+        return [death(obj(e)) for e in items(dig(state, "followUp", name))]     # every entry, as the other lines count them
 
     return [
         make(row, content, "death date: passt zu vitalStatus?", "ja/nein, passt zu vital status?", ENUM, paths, DEATH,
@@ -497,6 +518,11 @@ def items(x):
     return x if isinstance(x, list) else []
 
 
+def obj(x):
+    """An object as is, anything else (null, a misplaced text or list) as an empty one"""
+    return x if isinstance(x, dict) else {}
+
+
 def filled(x):
     return x not in (None, "", [], {})
 
@@ -538,8 +564,9 @@ def distribution(values):
 
 
 def label(value):
-    """A value as line of the output. A value the schema doesn't know is shown as it is, but only a simple one and
-    its first 60 characters: the lines go to every LE, and a misplaced object or free text isn't theirs to see"""
+    """A value as line of the output. A value the schema doesn't know is shown as it is, but only a simple one, its
+    first 60 characters, and only if it occurs in MIN_SHOWN cases (section): the lines go to every LE, and a misplaced
+    object, free text or identifier of a case isn't theirs to see"""
     if value is None:
         return MISSING
     if isinstance(value, bool):
@@ -650,8 +677,13 @@ def onset(state):
 
 def no_matching_code(state, applies):
     """noMatchingCodeExists of the cases whose code systems in diagnoses fulfil `applies`"""
-    diagnosis = dig(state, "case", "diagnosisRd") or {}
-    systems = {c.get("system") for c in items(diagnosis.get("diagnoses")) if isinstance(c, dict) and filled(c.get("code"))}
+    diagnosis = obj(dig(state, "case", "diagnosisRd"))
+    codings = [c for c in items(diagnosis.get("diagnoses")) if isinstance(c, dict)]
+    # the Orpha code as rd_evaluation_matrix.evaluate_case reads it: the first coding of the system, if it has a number
+    orpha = next((str(c.get("code") or "") for c in codings if c.get("system") == ORPHANET), "")
+    systems = {str(c.get("system")) for c in codings if filled(c.get("code")) and c.get("system") != ORPHANET}
+    if re.search(r"\d", orpha):
+        systems.add(ORPHANET)
     return [label(diagnosis.get("noMatchingCodeExists"))] if applies(systems) else []
 
 
@@ -680,8 +712,10 @@ def tnm_state(state):
 
 
 def tnm_or_key(state):
-    diagnosis = dig(state, "case", "diagnosisOd") or {}
-    tnm, key = bool(items(diagnosis.get("tnmClassifications"))), bool(items(diagnosis.get("additionalClassification")))
+    diagnosis = obj(dig(state, "case", "diagnosisOd"))
+    tnm = any(filled(c.get(k)) for c in items(diagnosis.get("tnmClassifications")) if isinstance(c, dict)
+              for k in ("code", "display", "text"))
+    key = any(filled(c.get("key")) for c in items(diagnosis.get("additionalClassification")) if isinstance(c, dict))
     return [TNM_OR_KEY[(0 if key else 1) if tnm else (2 if key else 3)]]
 
 
@@ -727,11 +761,12 @@ def observe(f, state, counts, i):
     units = any_filled = 0
     for container, leaf, many in f.split:
         for element in elements(state, container):
-            value = element.get(leaf) if isinstance(element, dict) else None
+            value = element.get(leaf) if isinstance(element, dict) and isinstance(leaf, str) else None
             units += 1
             if f.kind == FILL:
-                any_filled += filled(value)
-                counts[(i, False, PRESENT)] += filled(value)
+                present = any(filled(v) for v in elements(element, leaf)) if isinstance(leaf, list) else filled(value)
+                any_filled += present
+                counts[(i, False, PRESENT)] += present
             elif many and isinstance(value, list):
                 for v in {label(v) for v in value} or [EMPTY_LIST]:
                     counts[(i, False, v)] += 1
@@ -772,18 +807,29 @@ class Evaluation:
         for period in periods:
             self.tally.setdefault((period, le), Counter()).update(counts)
 
-    def submission(self, le, content):
-        """A submission of the export, also a test: counted by its type in the period of its date (row 6)"""
-        meta = dig(content, "metaData", "submission") or {}
+    def submission(self, le, content, submitted=None):
+        """A submission of the export, also a test: counted by its type in the period of its date (row 6):
+        metaData.submission.date, or the date the caller dates it by (submitted)"""
+        meta = obj(dig(content, "metaData", "submission"))
         if meta.get("submitterId"):
             self.submitters.setdefault(le, set()).add(str(meta["submitterId"]))
         i = self.index[TYPES]
-        self.count(self.periods(parse_date(meta.get("date"))), le, {(i, False, BASE): 1, (i, False, label(meta.get("type"))): 1})
+        self.count(self.periods(submitted or parse_date(meta.get("date"))), le,
+                   {(i, False, BASE): 1, (i, False, label(meta.get("type"))): 1})
 
-    def episode(self, le, contents):
-        """An episode of care: its non-test submissions in the order sent (submitted_order), the LE of the first one"""
-        contents = [c if isinstance(c, dict) else {} for c in contents]
-        dates = [parse_date(dig(c, "metaData", "submission", "date")) for c in contents]
+    def les(self, period=WHOLE):
+        """The LEs with a submission or an episode in the period"""
+        return {le for p, le in self.tally if p == period}
+
+    def episode(self, le, contents, dates=None, initial=EARLIEST):
+        """
+        An episode of care: its non-test submissions in the order sent (submitted_order), the LE of the first one.
+        A matrix script gives its own dating, so that its section has the cases of its matrix: the date of each
+        submission (dates; default metaData.submission.date) and the index of the initial submission the case is
+        dated by (initial; default the earliest one, None for none).
+        """
+        contents = [obj(c) for c in contents]
+        dates = list(dates) if dates is not None else [parse_date(dig(c, "metaData", "submission", "date")) for c in contents]
         types = [dig(c, "metaData", "submission", "type") for c in contents]
 
         # the fields corrections and additions changed, by the date of each (row 7)
@@ -796,7 +842,10 @@ class Evaluation:
 
         # the case: dated by its earliest initial submission, of equal dates the first sent (as
         # dnpm_evaluation_matrix.initial_submission); without one the episode is no case
-        initial = min((n for n, t in enumerate(types) if t == "initial" and dates[n]), key=lambda n: (dates[n], n), default=None)
+        if initial == EARLIEST:
+            initial = min((n for n, t in enumerate(types) if t == "initial" and dates[n]), key=lambda n: (dates[n], n), default=None)
+        elif initial is not None and not dates[initial]:
+            initial = None
         periods = self.periods(dates[initial] if initial is not None else next((d for d in dates if d), None))
         if not periods:
             return
@@ -807,7 +856,17 @@ class Evaluation:
             disease = dig(contents[-1], "metaData", "submission", "diseaseType")
             for i, f in enumerate(self.fields):
                 if f.kind in (ENUM, FILL, DIST) and (not f.disease or disease in f.disease):
-                    observe(f, states[f.initial], counts, i)
+                    found = Counter()
+                    try:
+                        observe(f, states[f.initial], found, i)
+                    except Exception:   # a value of a type no field has: the case counts as not readable there, the run goes on
+                        found = Counter() if f.kind == DIST else Counter({(i, False, BASE): 1, (i, False, NOT_READABLE): f.kind == ENUM})
+                    counts.update(found)
+            # in how many cases a value the schema doesn't know occurs: section lists it from MIN_SHOWN cases on
+            for i, per_case, value in list(counts):
+                f = self.fields[i]
+                if f.kind == ENUM and per_case is False and value != BASE and value not in f.known and value not in SPECIAL:
+                    counts[(i, None, value)] = 1
         self.count(periods, le, counts)
 
     def found_periods(self):
@@ -829,7 +888,7 @@ class Evaluation:
                 for (i, per_case, value), n in counts.items():
                     table.setdefault((i, per_case), {}).setdefault(value, Counter())[le] += n
         if entities is None:
-            entities = [TOTAL] + sorted(le for p, le in self.tally if p == period)
+            entities = [TOTAL] + sorted(self.les(period))
         labels = labels or {TOTAL: TOTAL, **{le: self.labels().get(le, le) for le in entities[1:]}}
         rows = []
 
@@ -873,13 +932,20 @@ class Evaluation:
                     add(i, f, level, base, name, {e: {"value": stats[e][k], "base": len(numbers[e]), "percent": None}
                                                  for e in entities}, "Statistik")
             else:
+                # a value the schema doesn't know could be anything, also an identifier put into the wrong field: it is
+                # listed only if it occurs in MIN_SHOWN cases (submissions for their types) of the period over all LEs
+                cases = table.get((i, None), {}) if f.kind == ENUM else counts if f.kind == TYPES else None
+                rare = [v for v in counts if v != BASE and v not in f.known and v not in SPECIAL
+                        and sum(cases.get(v, Counter()).values()) < MIN_SHOWN] if cases is not None else []
+                if rare:
+                    counts[OTHER] = sum((counts.pop(v) for v in rare), Counter())
                 for value in ordered(f, counts):
                     shares(i, f, level, base, value, counts.get(value, Counter()), bases,
-                           None if value in SPECIAL else value in f.known if f.known else None)
+                           False if value == OTHER else None if value in SPECIAL else value in f.known if f.known else None)
         return {"sheet": SHEET, "entities": entities, "labels": labels, "rows": rows, "notes": list(NOTES)}
 
 
-SPECIAL = (EMPTY_LIST, NOT_SIMPLE, MISSING, NO_CHANGE, NO_PREVIOUS, NO_CHANGES)
+SPECIAL = (OTHER, EMPTY_LIST, NOT_SIMPLE, NOT_READABLE, MISSING, NO_CHANGE, NO_PREVIOUS, NO_CHANGES)
 NOT_SUPPRESSED = ("Keine Unterdrückung kleiner Zahlen: der Abschnitt hat keine Zeile je Diagnosecode. Nur für die Datenknoten "
                   "und den jeweiligen LE bestimmt.")
 SHEET = "Daten Qualitätsabfragen und Statistik.V4sb_cs30112026.xlsx, Blatt Datenqualität_KDK"
@@ -894,7 +960,9 @@ NOTES = (
     "Basis des Anteils. Felder in Listen haben eine zweite Zeile je Fall (Fälle mit mindestens einem Eintrag mit dem Feld). "
     "Anzahlen je Einheit als Verteilung: Einheiten mit mindestens 1, Summe, Mittelwert, Median, Quartile, Minimum, Maximum; "
     "die Basis ist dort die Zahl der Einheiten.",
-    "Werte, die das Schema nicht kennt, stehen nach den Schemawerten; '(fehlt)': Einheit ohne das Feld.",
+    "Werte, die das Schema nicht kennt, stehen nach den Schemawerten, aber nur, wenn sie im Zeitraum in mindestens 3 "
+    f"Fällen vorkommen (höchstens 60 Zeichen); seltenere sind unter '{OTHER}' zusammengefasst, weil ein solcher Wert auch "
+    "eine falsch eingetragene Kennung sein kann. '(fehlt)': Einheit ohne das Feld.",
     NOT_SUPPRESSED,
 )
 
@@ -920,10 +988,12 @@ def run(export, start=None, end=None, resolution=None):
     """
     def read(row):
         content = row.get("content") if isinstance(row.get("content"), dict) else {}
-        meta = dig(content, "metaData", "submission") or {}
-        key = json.dumps([row.get("site"), row.get("useCase"), row.get("patient"), row.get("episodeOfCare")])
-        # the LE: the site of the export, else the submitterId, as in the matrix scripts
-        return key, str(row.get("site") or meta.get("submitterId") or "?"), meta.get("type") == "test", content
+        meta = obj(dig(content, "metaData", "submission"))
+        # the LE: the site of the export, else the submitterId, as in the matrix scripts; it belongs to the key: the
+        # same patient and episode ids at two LEs are two episodes
+        le = str(row.get("site") or meta.get("submitterId") or "?")
+        key = json.dumps([le, row.get("useCase"), row.get("patient"), row.get("episodeOfCare")])
+        return key, le, meta.get("type") == "test", content
 
     evaluation = Evaluation(start, end, resolution)
     expected = Counter()
@@ -931,7 +1001,7 @@ def run(export, start=None, end=None, resolution=None):
         key, le, test, content = read(row)
         evaluation.submission(le, content)
         expected[key] += not test
-    pending = {}
+    pending, done = {}, 0
     for row in export.rows():
         key, le, test, content = read(row)
         if test:
@@ -940,10 +1010,11 @@ def run(export, start=None, end=None, resolution=None):
         rows.append((submitted_order(row.get("submittedAt")), le, content))
         if len(rows) == expected[key]:
             del pending[key]
+            done += 1
             rows.sort(key=lambda r: r[0])      # stable: equal times keep the order of the export
             evaluation.episode(rows[0][1], [content for _, _, content in rows])
-    if pending:
-        raise ValueError("the export changed between the two passes (episodes with fewer submissions than in the first)")
+    if pending or done != sum(1 for n in expected.values() if n):
+        raise ValueError("the export changed between the two passes (other submissions of an episode than in the first)")
     return evaluation
 
 
@@ -953,7 +1024,7 @@ def run(export, start=None, end=None, resolution=None):
 
 def text_cell(x):
     """A text of the export as CSV cell: not read as a formula by a spreadsheet"""
-    return f"'{x}" if isinstance(x, str) and x[:1] in "=+-@" else x
+    return f"'{x}" if isinstance(x, str) and (x[:1] in ("\t", "\r", "\n") or x.lstrip()[:1] in ("=", "+", "-", "@")) else x
 
 
 def write_csv(path, section, entities=None, delimiter=";", notes=()):
@@ -981,19 +1052,20 @@ def output_paths(output, evaluation, per_le):
     """
     [(path, period, entities or None)] of the files: <output> of the whole period and <stem>_<period><ext> of
     each quarter or month, per_le also <stem>[_<period>]_<LE><ext> of each LE with data in it (the LE with
-    characters other than letters, digits, . _ - as _). Refuses two LEs with the same file name.
+    characters other than letters, digits, . _ - as _). Refuses two files of the same name (two LEs, or an LE
+    named like a period): an LE would get the file of another one or of all LEs.
     """
     stem, ext = os.path.splitext(output)
-    paths = []
+    paths, seen = [], {}
     for period in evaluation.found_periods():
         base = stem if period == WHOLE else f"{stem}_{period}"
-        paths.append((base + ext, period, None))
-        seen = {}
-        for le in sorted({le for p, le in evaluation.tally if p == period} if per_le else ()):
-            path = f"{base}_{re.sub(r'[^A-Za-z0-9._-]', '_', le)}{ext}"
-            if seen.setdefault(path.lower(), le) != le:
-                raise ValueError(f"LEs {seen[path.lower()]!r} and {le!r} would write the same file {path}")
-            paths.append((path, period, [TOTAL, le]))
+        for le in [None] + sorted(evaluation.les(period) if per_le else ()):
+            path = base + ext if le is None else f"{base}_{re.sub(r'[^A-Za-z0-9._-]', '_', le)}{ext}"
+            other = seen.setdefault(path.lower(), (period, le))
+            if other != (period, le):
+                raise ValueError(f"{path} would be written twice: for {other[1] or 'all LEs'} ({other[0]}) and for "
+                                 f"{le or 'all LEs'} ({period}); rename the LE (site of the export) or the output")
+            paths.append((path, period, None if le is None else [TOTAL, le]))
     return paths
 
 

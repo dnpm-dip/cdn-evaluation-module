@@ -436,5 +436,40 @@ class Round2CountingTests(unittest.TestCase):
         self.assertEqual(get(result, "Erkrankungsgruppen Pädiatrisch (unter 18)", rdm.NAMED_GROUPS[0], field="base"), 1)
 
 
+class Round2OutputTests(unittest.TestCase):
+    """The second review of 02.12.2026: fill_template, plot_time_series"""
+
+    def test_a_refilled_template_has_no_value_of_the_earlier_result(self):
+        try:
+            import fill_template
+            import openpyxl
+        except ImportError:
+            self.skipTest("openpyxl not installed")
+        two = [row(f"{le}{i}", datenkranz(f"{le}{i}"), site=le) for le in ("LE-A", "LE-B") for i in range(2)]
+        with tempfile.TemporaryDirectory() as tmp:
+            p = {n: os.path.join(tmp, n) for n in ("two.json", "none.json", "t.xlsx", "filled.xlsx", "again.xlsx")}
+            rdm.write_json(p["two.json"], evaluate(two)[0])
+            rdm.write_json(p["none.json"], rdm.run([], [], None, None, None, REFERENCE))     # Gesamt only, no disease groups
+            quiet(fill_template.main, [p["two.json"], p["t.xlsx"], "--new-template"])
+            quiet(fill_template.main, [p["two.json"], p["t.xlsx"], "--output", p["filled.xlsx"]])
+            quiet(fill_template.main, [p["none.json"], p["filled.xlsx"], "--output", p["again.xlsx"]])
+            ws = openpyxl.load_workbook(p["again.xlsx"])[fill_template.COUNTS]
+            keyed = [r for r in range(fill_template.FIRST_ROW, ws.max_row + 1) if ws.cell(r, fill_template.KEY_COL).value]
+            self.assertEqual([ws.cell(r, c).value for r in keyed for c in range(fill_template.FIRST_LE_COL, ws.max_column + 1)
+                              if ws.cell(r, c).value is not None], [])
+            groups = [r for r in keyed if str(ws.cell(r, fill_template.KEY_COL).value).startswith("Erkrankungsgruppen")]
+            self.assertTrue(groups)
+            self.assertEqual({ws.cell(r, fill_template.TOTAL_COL).value for r in groups}, {None})
+
+    def test_the_plot_names_the_base_of_the_diagnosis_rate(self):
+        try:
+            import plot_time_series
+        except ImportError:
+            self.skipTest("matplotlib not installed")
+        notes = {f.name: f.note for f in plot_time_series.FIGURES}
+        self.assertIn("{base}", notes["diagnose_alle"])
+        self.assertIn("{base}", notes["offen"])
+
+
 if __name__ == "__main__":
     unittest.main()

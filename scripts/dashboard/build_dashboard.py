@@ -140,8 +140,12 @@ DOMAINS = {
         "suppressed": True,
         # sections whose categories are mutually exclusive: only these are stacked distributions (rows that merely add up to
         # their base, such as two consent rows, are shown each on its own)
-        "exclusive": r"^(Geschlecht|Alter bei Einschluss|Versicherung|Sequenzierung \(libraryType\)|WGS-Seq\. Art|Diagnosestatus|"
-                     r"Diagnoserate|Broad Consent nicht übermittelt|Erkrankungsgruppen)",
+        # groups of rows (section, and the item prefix before ": " where only those rows are exclusive) whose categories are
+        # mutually exclusive: only these are stacked distributions (rows that merely add up to their base, such as two
+        # consent rows, are shown each on its own)
+        "exclusive": [(r"^(Geschlecht|Alter bei Einschluss|Versicherung|Sequenzierung \(libraryType\)|WGS-Seq\. Art|Diagnosestatus|"
+                       r"Diagnoserate|Broad Consent nicht übermittelt|Erkrankungsgruppen)", None),
+                      (r"^Forschungseinwilligung$", r"^(nicht übermittelt, Grund laut DIP|nicht übermittelt|übermittelt, nicht gültig)$")],
     },
     "onko": {
         "title": "Onko-Auswertematrix", "text": "Onkologie, Modellvorhaben Genomsequenzierung", "nav": "Kennzahlen",
@@ -155,8 +159,8 @@ DOMAINS = {
             ("followup", r"^Fälle$", r"^Fälle mit mindestens einer Folgemeldung", "mit Folgemeldung"),
         ],
         "gfk": [], "suppressed": False,
-        "exclusive": r"^(Geschlecht|Alter bei Einschluss|Versicherung|Sequenzierung \(libraryType|Tumorentität|Sequenzierung nach Tumorentität|"
-                     r"Broad Consent \(Stand|Tumorstadium|ECOG bei Einschluss$|Grading|Vortherapien \(priorProcedures\))",
+        "exclusive": [(r"^(Geschlecht|Alter bei Einschluss|Versicherung|Sequenzierung \(libraryType|Tumorentität|Sequenzierung nach Tumorentität|"
+                       r"Broad Consent \(Stand|Tumorstadium|ECOG bei Einschluss$|Grading|Vortherapien \(priorProcedures\))", None)],
     },
     "datenkranz": {
         "title": "Datenkranz", "text": "Einreichungen und Füllgrad je Leistungserbringer", "nav": "Felder",
@@ -303,11 +307,16 @@ def stem(item):
 
 
 def exclusive_row(domain, r):
-    """A row of a section whose categories are declared mutually exclusive (DOMAINS "exclusive")"""
-    pattern = DOMAINS[domain].get("exclusive")
-    if pattern == "datenkranz":
-        return r["section"] == "Einreichungen" or (": " in r["item"] and "[]" not in r["item"].split(": ")[0])
-    return bool(pattern) and re.search(pattern, r["section"]) is not None
+    """The group of mutually exclusive categories a row belongs to (DOMAINS "exclusive": a section, or the rows of a
+    section with an item prefix), None if none"""
+    declared = DOMAINS[domain].get("exclusive")
+    prefix = r["item"].split(": ")[0] if ": " in r["item"] else None
+    if declared == "datenkranz":
+        return "Einreichungen" if r["section"] == "Einreichungen" else prefix if prefix and "[]" not in prefix else None
+    for section, item in declared or ():
+        if re.search(section, r["section"]) and (item is None or (prefix and re.search(item, prefix))):
+            return r["section"] if item is None else f"{r['section']} | {prefix}"
+    return None
 
 
 def facets(rows, nr, domain="allgemein"):
@@ -325,7 +334,8 @@ def facets(rows, nr, domain="allgemein"):
         g = lambda r: r["values"].get(TOTAL) or {}
         parts, run = [], []
         for r in cand:
-            if run and (r["base_label"] != run[0]["base_label"] or rs.index(r) != rs.index(run[-1]) + 1):
+            if run and (r["base_label"] != run[0]["base_label"] or rs.index(r) != rs.index(run[-1]) + 1
+                        or exclusive_row(domain, r) != exclusive_row(domain, run[0])):
                 run = []
             if parts and parts[-1]["done"] and not run:
                 t = parts[-1]["rows"]
@@ -785,7 +795,7 @@ CREATE TABLE meta (schluessel TEXT PRIMARY KEY, wert TEXT NOT NULL) WITHOUT ROWI
 CREATE TABLE zeitraum (zeitraum TEXT PRIMARY KEY COLLATE NOCASE, reihenfolge INTEGER NOT NULL, bezeichnung TEXT NOT NULL, kurz TEXT NOT NULL,
   erstmeldung_von TEXT, erstmeldung_bis TEXT, titel_matrix TEXT, datei TEXT NOT NULL, hinweis TEXT) WITHOUT ROWID;
 CREATE TABLE le (kuerzel TEXT PRIMARY KEY COLLATE NOCASE, ik TEXT, name TEXT, name_kurz TEXT, ort TEXT, zulassung TEXT, grz TEXT, grz_kennung TEXT,
-  netzwerk TEXT, kdk TEXT, bezeichnung_matrix TEXT) WITHOUT ROWID;
+  netzwerk TEXT, kdk TEXT, bezeichnung_matrix TEXT, route TEXT NOT NULL UNIQUE) WITHOUT ROWID;
 CREATE TABLE kennzahl (zeile INTEGER PRIMARY KEY, schluessel TEXT NOT NULL UNIQUE, block TEXT NOT NULL, abschnitt TEXT NOT NULL, kategorie TEXT NOT NULL,
   merkmal TEXT, untermerkmal TEXT, status TEXT, teilmenge TEXT, einheit TEXT NOT NULL, bezug TEXT, bezug_zeilen TEXT, teil_von INTEGER,
   mehrfachnennung INTEGER NOT NULL DEFAULT 0, zeitraum_unabhaengig INTEGER NOT NULL DEFAULT 0, bedeutung TEXT NOT NULL, bedeutung_quelle TEXT NOT NULL,
@@ -832,10 +842,10 @@ CREATE TABLE dq_wert (datenstand TEXT NOT NULL, zeitraum TEXT NOT NULL COLLATE N
          AND ((wert_text IS NULL AND nenner_text IS NULL) OR anteil_prozent IS NULL))) WITHOUT ROWID;
 CREATE VIEW zeitraum_aktuell AS SELECT zeitraum, MAX(datenstand) AS datenstand FROM datenstand_zeitraum GROUP BY zeitraum;
 CREATE VIEW wert AS SELECT w.zeitraum, w.le, w.zeile, w.wert_text, w.wert, w.unterdrueckt, w.wert_min, w.wert_max, w.anteil_prozent, w.anteil_prozent_min,
-  w.anteil_prozent_max, w.nenner, w.spalte, w.datenstand
+  w.anteil_prozent_max, w.nenner, w.spalte, w.datenstand, w.nenner_text
 FROM wert_stand w JOIN zeitraum_aktuell a ON a.zeitraum = w.zeitraum AND a.datenstand = w.datenstand;
 CREATE VIEW wert_alle_le AS SELECT w.zeitraum, w.zeile, w.wert_text, w.wert, w.unterdrueckt, w.wert_min, w.wert_max, w.anteil_prozent, w.anteil_prozent_min,
-  w.anteil_prozent_max, w.nenner, w.spalte, w.datenstand
+  w.anteil_prozent_max, w.nenner, w.spalte, w.datenstand, w.nenner_text
 FROM wert_stand_alle_le w JOIN zeitraum_aktuell a ON a.zeitraum = w.zeitraum AND a.datenstand = w.datenstand;
 """
 DISPLAY = ("CASE WHEN {t}.unterdrueckt = 1 AND k.einheit <> 'Anzahl' THEN 'unterdrückt (unter 5 Werte)' "
@@ -1110,14 +1120,15 @@ def build_database(runs, series_sources, domain, synthetic, extra_files=()):
         for l in runs:
             db.execute("INSERT INTO datenstand_zeitraum VALUES (?,?,?,?,?,?)", (l["ds"], l["zr"], *period_dates(l["d"]["period"]), l["d"].get("title"), l["path"].name))
             labels.update({e: l["d"]["labels"].get(e, e) for e in l["d"]["entities"] if e != TOTAL})
-        routes = {}
-        for le in labels:       # the page addresses an LE by route(le) (slug of template.html): two LEs must not share one
-            other = routes.setdefault(route(le), le)
-            if other != le:
-                raise SystemExit(f"LEs {other!r} and {le!r} have the same address on the page (#le/{route(le)}); rename one")
+        routes, used = {}, set()
+        for le in sorted(labels):       # the page's address of an LE (#le/<route>): unique and never empty, whatever the names
+            base = route(le) or "le"
+            routes[le] = next(r for r in [base] + [f"{base}-{n}" for n in range(2, len(labels) + 2)] if r not in used)
+            used.add(routes[le])
         for le, label in sorted(labels.items()):
             m = re.search(r"\(([^()]*)\)\s*$", label)
-            db.execute("INSERT INTO le (kuerzel, ik, name, name_kurz, bezeichnung_matrix) VALUES (?,?,?,?,?)", (le, m.group(1) if m else None, label, label, label))
+            db.execute("INSERT INTO le (kuerzel, ik, name, name_kurz, bezeichnung_matrix, route) VALUES (?,?,?,?,?,?)",
+                       (le, m.group(1) if m else None, label, label, label, routes[le]))
 
         for l in runs:
             min_cell = l["d"].get("min_cell") or 5
@@ -1141,7 +1152,7 @@ def build_database(runs, series_sources, domain, synthetic, extra_files=()):
         for v, src, le in (("v_wert", "wert", "w.le, "), ("v_wert_alle_le", "wert_alle_le", "")):
             db.execute(f"""CREATE VIEW {v} AS SELECT w.zeitraum, {le}w.zeile, k.block, k.abschnitt, k.kategorie, k.merkmal, k.untermerkmal, k.status,
   k.teilmenge, k.einheit, w.wert, {DISPLAY.format(t='w')} AS wert_anzeige, w.unterdrueckt, w.wert_min, w.wert_max, w.anteil_prozent,
-  w.anteil_prozent_min, w.anteil_prozent_max, k.bezug, w.nenner, k.mehrfachnennung, k.teil_von, k.bedeutung, w.datenstand
+  w.anteil_prozent_min, w.anteil_prozent_max, k.bezug, w.nenner, w.nenner_text, k.mehrfachnennung, k.teil_von, k.bedeutung, w.datenstand
 FROM {src} w JOIN kennzahl k ON k.zeile = w.zeile""")
         db.execute(COMPARISON.format(v="v_datenstandvergleich", le="n.le, ", new="wert", old="wert_stand", le_join=" AND a.le = n.le"))
         db.execute(COMPARISON.format(v="v_datenstandvergleich_alle_le", le="", new="wert_alle_le", old="wert_stand_alle_le", le_join=""))
@@ -1367,7 +1378,7 @@ def main(argv=None):
             for (uc_name, d), (_, _, suppressed) in zip(results, sel):
                 ds = date or d.get("reference_date") or datetime.date.fromtimestamp(path.stat().st_mtime).isoformat()
                 runs.append({"zr_name": uc_name if not name else f"{name} {uc_name}", "ds": ds, "ds_source": "given" if date else "latest submission",
-                             "path": path, "d": d, "bounds": False, "suppressed": suppressed})
+                             "path": path, "d": d, "bounds": no_complementary(d), "suppressed": suppressed})
             print(f"{path.name}: {len(subs)} submissions, use cases {', '.join(ucs)}; skipped paths (identifiers, free text): {len(skipped)}", file=sys.stderr)
     else:
         for name, date, path, d in parsed:
@@ -1419,10 +1430,15 @@ def main(argv=None):
 
     main_values = {(r["section"], r["item"]): r["values"] for r in main_run["d"]["rows"]}
     labels_back = {lab: e for l in runs for e, lab in l["d"]["labels"].items()}
+    for l in runs:          # a label as the CSV writers escape it ('=LE): back to its entity, unless that is ambiguous
+        for e, lab in l["d"]["labels"].items():
+            if labels_back.setdefault(dq.text_cell(lab), e) != e:
+                raise SystemExit(f"{l['path']}: the label {lab!r} reads like another one in a CSV ({dq.text_cell(lab)!r})")
     series, suppressed_series = [], []      # suppressed_series: runs ("Lauf") of the time series that are suppressed
+    complementary_series = []               # ... that may have complementary suppression (older files): the page masks months
     # mode datenkranz with several use cases and no "Alle": the page shows one time series for every period, it would
     # show the main use case's months next to another use case; left out
-    mixed = mode == "datenkranz" and len({l["zr_name"] for l in runs}) > 1 and main_run["zr_name"].split(" ")[-1] != "Alle"
+    mixed = mode == "datenkranz" and len({l["zr_name"] for l in runs}) > 1
     if mixed:
         print("mode datenkranz, several use cases: no time series (it would show one use case's months for all)", file=sys.stderr)
     if main_run["d"].get("time_series") and not mixed:
@@ -1430,12 +1446,27 @@ def main(argv=None):
         series.append((main_run["path"].stem, res, main_run["ds"], periods, ss))
         if main_run["suppressed"]:
             suppressed_series.append(main_run["path"].stem)
+            if not main_run["bounds"]:
+                complementary_series.append(main_run["path"].stem)
     for p in args.time_series:
         series.append(read_time_series(p, labels_back, main_values))
         extra.append(p)
         hidden = n_suppressed(v for *_, cells in series[-1][4] for v in cells.values())
-        if hidden and cfg["suppressed"]:
+        # checked against its own domain, detected from its blocks: an oncology series is never suppressed, and isn't
+        # read into an RD page (nor the reverse)
+        meta = read_json(p) if p.suffix.lower() == ".json" else {}
+        blocks = {b for b, *_ in series[-1][4]}
+        if is_matrix(meta):         # a matrix given as time series: validated and detected as a source is
+            validate_matrix(meta, p)
+            blocks |= {r["section"] for r in meta["rows"]}
+        own = {k: sum(1 for b in blocks if re.search(c["detect"], b)) for k, c in DOMAINS.items() if c["detect"]}
+        kind = max(own, key=own.get) if max(own.values()) > 0 else mode
+        if kind != mode and mode in own:
+            raise SystemExit(f"{p}: a time series of {DOMAINS[kind]['script']}, but the mode is {mode}")
+        if hidden and DOMAINS[kind]["suppressed"]:
             suppressed_series.append(series[-1][0])
+            if not no_complementary(meta if isinstance(meta, dict) else {}):
+                complementary_series.append(series[-1][0])
         elif hidden:
             raise SystemExit(f"{p}: suppressed cells (\"<5\"), but oncology is not suppressed (decision of the data holders, 26.11.2026); "
                              "rebuild it with the current dnpm_evaluation_matrix.py")
@@ -1453,8 +1484,8 @@ def main(argv=None):
         "sourcesShort": ", ".join(files) if len(", ".join(files)) <= 80 else f"{files[0]} + {len(files) - 1} weitere",
         "notes": [str(n) for n in main_run["d"].get("notes") or []],
         "unterdrueckung": {"aktiv": any(l["suppressed"] for l in runs), "laeufe": suppressed_series, "fuss": footer([l["suppressed"] for l in runs]),
-                           # the page's extra masking of months only for files that may have complementary suppression (older ones)
-                           "ergaenzend": any(l["suppressed"] and not l["bounds"] for l in runs)},
+                           # the page's extra masking of months only for the series that may have complementary suppression (older ones)
+                           "ergaenzend": complementary_series},
     }
     title = args.title or cfg["title"]
     page = build_page(args.template, args.vendor, db, values, title, cfg["text"], cfg["nav"], download=not args.offline, quality=bool(info["quality"]))

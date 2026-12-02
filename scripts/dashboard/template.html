@@ -652,7 +652,7 @@ const PROFIL_ZEILE = window.__jsonDash.profilZeile;
 function ladeStamm() {
   D.le = q("SELECT * FROM le ORDER BY kuerzel");
   D.leMap = new Map(D.le.map((l) => [l.kuerzel, l]));
-  D.leSlug = new Map(D.le.map((l) => [slug(l.kuerzel), l.kuerzel]));
+  D.leSlug = new Map(D.le.map((l) => [l.route || slug(l.kuerzel), l.kuerzel]));      /* route: unique, from build_dashboard.py */
   D.zr = q("SELECT * FROM zeitraum ORDER BY reihenfolge");
   ZR = D.zr.map((z) => z.zeitraum);
   for (const z of D.zr) ZR_KURZ[z.zeitraum] = z.kurz || z.zeitraum;
@@ -719,7 +719,7 @@ function kzGruppen() {
 const gruppeVon = (zeile) => kzGruppen().find((g) => g.zeilen.some((k) => k.zeile === zeile));
 const gruppeId = (id) => kzGruppen().find((g) => g.id === id);
 const kzHref = (k) => (D.profilZeile[k] ? ln("a/" + D.profilZeile[k]) : ln("a"));
-const leSlug = (k) => slug(k);
+const leSlug = (k) => (D.leMap.get(k) || {}).route || slug(k);
 const leLink = (k, klasse) => h("a", { href: ln("le/" + leSlug(k)), class: klasse, "data-tipp": (D.leMap.get(k) || {}).name }, k);
 const zelleHref = (id, le) => ln("a/" + id + "/le/" + leSlug(le));
 /* GFK1 = GFK2: LE ohne dokumentierte zweite Fallkonferenz (exakt 0); ihre Diagnoserate über abgeschlossene Fälle ist überhöht */
@@ -747,6 +747,8 @@ function anzeige(r) {
 function wertText(w, ohneAnteil) {
   if (!w) return h("span", { class: "muted" }, "keine Spalte");
   const a = anteilW(w), t = anzeige(w), z = istUntText(t) ? h("span", { class: "unt-text unt" }, "unterdrückt") : zahlText(t);
+  /* eine unterdrückte Basis („<5“) ist keine fehlende: sie wird genannt */
+  if (a.art === "leer" && w.nenner_text != null && !ohneAnteil) return [z, h("span", { class: "muted unt-text" }, " · Basis " + w.nenner_text)];
   return a.art === "leer" || ohneAnteil ? z : [z, h("span", { class: "muted" }, " · " + a.text)];
 }
 function vergleichBalken(w, t, name) {
@@ -1207,7 +1209,7 @@ function verteilungsStapel(fac, kl, ws, titel, mitZahlen) {
   const tipp = [titel].concat(fac.kats.map((k, i) => (ws[i] ? k.label + ": " + ws[i].text + (fac.art === "teilung" && ws[i].flex && summe ? " (" + fp(anteile[i]) + (mitUnt ? " der exakt bekannten" : "") + ")" : "") : null)).filter(Boolean));
   return { stapel, tipp: tipp.join("\n"), anteile, summe, mitUnt, leer: ws.every((w) => !w) };
 }
-const SPALTEN_W = "le, zeile, wert_anzeige, wert, unterdrueckt, wert_min, wert_max, anteil_prozent, anteil_prozent_min, anteil_prozent_max";
+const SPALTEN_W = "le, zeile, wert_anzeige, wert, unterdrueckt, wert_min, wert_max, anteil_prozent, anteil_prozent_min, anteil_prozent_max, nenner_text";
 function werteJeLe(fac, zr) {
   const zeilen = [...new Set(fac.kats.map((k) => k.zeile))], roh = new Map();
   for (const r of q("SELECT " + SPALTEN_W + " FROM v_wert WHERE zeitraum = ? AND zeile IN (" + zeilen.map(() => "?").join(",") + ")", [zr].concat(zeilen))) {
@@ -1320,7 +1322,7 @@ function mrSerie(b) {
   kz.sort(istGrund ? (a, c) => GRUENDE.indexOf(kurz.get(a)) - GRUENDE.indexOf(kurz.get(c)) : (a, c) => summeGes(c) - summeGes(a));
   const farbe = new Map(kz.map((k, i) => [k, istGrund ? (GRUENDE.indexOf(kurz.get(k)) < 0 ? "ohne" : grundKl(GRUENDE.indexOf(kurz.get(k))).slice(3)) : i < 6 ? "v" + (i + 1) : i === 6 ? "g7" : "offen"]));
   const total = [...kzGes].find((k) => !kzMonat.has(k) && (!vors || vors.startsWith(k))) || null;
-  const s = { lauf: b.lauf, block: b.block, aufl: b.aufloesung, per, kz, kurz, farbe, total, les: D.le.map((l) => l.kuerzel).filter((l) => les.has(l)), zellen, unt, maske: unt && UNT && UNT.ergaenzend ? mrMaske(zellen, per, kz, [...les]) : new Set() };
+  const s = { lauf: b.lauf, block: b.block, aufl: b.aufloesung, per, kz, kurz, farbe, total, les: D.le.map((l) => l.kuerzel).filter((l) => les.has(l)), zellen, unt, maske: unt && UNT && (UNT.ergaenzend || []).includes(b.lauf) ? mrMaske(zellen, per, kz, [...les]) : new Set() };
   s.zelle = (le, p, k) => { const z = zellen.get(le + "|" + p + "|" + k); if (!z) return null; return s.maske.has(le + "|" + p + "|" + k) ? { w: null, unt: true, maske: true, text: "unterdrückt" } : z; };
   D.mr.set(key, s);
   return s;

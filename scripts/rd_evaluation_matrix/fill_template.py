@@ -142,6 +142,13 @@ def fill_matrix(ws, result, field):
     ws["B1"] = result["title"]
     ws["B2"] = f"Auswertungszeitraum: {result['period']}"
     ws["B3"] = suppression_line(result)
+    # a filled workbook used as template: the whole value area of an earlier result is emptied first (Gesamt, every LE
+    # column, also rows this result doesn't have)
+    for row in [r for r in range(FIRST_ROW, ws.max_row + 1) if ws.cell(r, KEY_COL).value]:
+        for col in range(TOTAL_COL, ws.max_column + 1):
+            ws.cell(row, col).value = None
+    for col in range(FIRST_LE_COL, ws.max_column + 1):
+        ws.cell(HEADER_ROW, col).value = None
 
     # the LE columns take the style of the template's LE column
     style_col = FIRST_LE_COL
@@ -157,12 +164,6 @@ def fill_matrix(ws, result, field):
             if col > style_col:
                 copy_style(cell, ws.cell(row, style_col))
             text(cell, r["values"][entity][field])
-    if len(result["entities"]) == 1:   # no LE: drop the placeholder
-        ws.cell(HEADER_ROW, FIRST_LE_COL).value = None
-    # a filled workbook used as template: the columns of LEs the result doesn't have are emptied
-    for col in range(FIRST_LE_COL + max(len(result["entities"]) - 1, 1), ws.max_column + 1):
-        for row in [HEADER_ROW] + list(rows.values()):
-            ws.cell(row, col).value = None
 
 
 def suppression_line(result):

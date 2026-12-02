@@ -117,11 +117,12 @@ class DashboardTests(Base):
             self.build("--mode", "rd", self.write("onko.json", onko_matrix()))
 
     def test_no_extra_masking_without_complementary_suppression(self):
-        html, _ = self.build("--mode", "rd", self.write("rd.json", matrix(complementary=0)))
-        self.assertFalse(page_values(html)["unterdrueckung"]["ergaenzend"])
-        html, _ = self.build("--mode", "rd", self.write("rd.json", matrix(complementary=3)))
-        self.assertTrue(page_values(html)["unterdrueckung"]["ergaenzend"])
-        self.assertIn("unt && UNT && UNT.ergaenzend ? mrMaske(", bd.TEMPLATE.read_text(encoding="utf-8"))
+        series = onko_matrix()["time_series"]
+        html, _ = self.build("--mode", "rd", self.write("rd.json", matrix(complementary=0) | {"time_series": series}))
+        self.assertEqual(page_values(html)["unterdrueckung"]["ergaenzend"], [])
+        html, _ = self.build("--mode", "rd", self.write("rd.json", matrix(complementary=3) | {"time_series": series}))
+        self.assertEqual(page_values(html)["unterdrueckung"]["ergaenzend"], ["rd"])        # masking by each series' own metadata
+        self.assertIn("unt && UNT && (UNT.ergaenzend || []).includes(b.lauf) ? mrMaske(", bd.TEMPLATE.read_text(encoding="utf-8"))
 
     def test_bounds_of_primary_suppression_and_the_marker_of_a_base(self):
         d = matrix(complementary=0)
@@ -133,12 +134,17 @@ class DashboardTests(Base):
         self.assertEqual(cells, [("Diagnose", 1, 2, 2, None), ("Unklar", 0, 0, None, "<5")])
 
     def test_two_les_never_share_an_address(self):
+        # unique, never empty route ids, whatever the names (02.12.2026, round 2: no refusal of "Site A" and "Site-A")
         d = matrix()
         for r in d["rows"]:
             r["values"]["LE A"] = r["values"].pop("LE-B")
-        d["entities"], d["labels"] = ["Gesamt", "LE-A", "LE A"], {"Gesamt": "Gesamt", "LE-A": "LE-A", "LE A": "LE A"}
-        with self.assertRaises(SystemExit):
-            self.build("--mode", "rd", self.write("rd.json", d))
+            r["values"]["?"] = dict(r["values"]["LE A"])
+        d["entities"], d["labels"] = ["Gesamt", "LE-A", "LE A", "?"], {"Gesamt": "Gesamt", "LE-A": "LE-A", "LE A": "LE A", "?": "?"}
+        _, db = self.build("--mode", "rd", self.write("rd.json", d))
+        routes = dict(db.execute("SELECT kuerzel, route FROM le").fetchall())
+        self.assertEqual(len(set(routes.values())), 3)
+        self.assertTrue(all(routes.values()))
+        self.assertIn("D.leSlug = new Map(D.le.map((l) => [l.route || slug(l.kuerzel), l.kuerzel]));", bd.TEMPLATE.read_text(encoding="utf-8"))
 
     def test_only_exclusive_categories_are_stacked(self):
         d = matrix()
@@ -236,6 +242,60 @@ class Round2PrivacyTests(Base):
         self.assertIn("molecular.smallVariants[].zygosity: heterozygous", kats)
         self.assertIn("followUp.followUpRds[].vitalStatus: living", kats)
         self.assertIn("followUp.followUpRds[].vitalStatus: deceased", kats)
+
+
+def series_rows(entity, cells):
+    """Lines as rd_time_series.py writes them (JSON rows): {(block, item, base label): {period: (value, base)}}"""
+    return [{"le": entity, "period": period, "block": block, "item": item, "base_label": base_label, "value": value, "base": base,
+             "percent": None, "median": None, "q1": None, "q3": None, "n": None}
+            for (block, item, base_label), per in cells.items() for period, (value, base) in per.items()]
+
+
+class Round2DashboardTests(Base):
+    """The second review of 02.12.2026"""
+
+    def test_a_supplementary_series_is_checked_for_its_own_domain(self):
+        onko = onko_matrix()
+        onko["time_series"]["rows"][0]["values"]["LE-B"]["2026-01"] = {"value": "<5", "base": None, "percent": None}
+        with self.assertRaises(SystemExit):
+            self.build("--mode", "rd", self.write("rd.json", matrix()), "--time-series", self.write("onko.json", onko))
+
+    def test_several_use_cases_never_share_one_monthly_series(self):
+        _, db = self.build("--mode", "datenkranz", self.write("export.json", submissions() + submissions(disease="oncological")))
+        self.assertIn("Alle", [k for (k,) in db.execute("SELECT kurz FROM zeitraum")])
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM zeitreihe_alle_le").fetchone()[0], 0)
+
+    def test_the_dip_reasons_of_an_older_series_are_a_partition(self):
+        reason = "nicht übermittelt, Grund laut DIP: "
+        cells = {("Forschungseinwilligung", reason + "Patient lehnt ab", "Fälle ohne übermittelten Broad Consent"): {"gesamt": (3, 5), "2026-01": (3, 5)},
+                 ("Forschungseinwilligung", reason + "technische Gründe", "Fälle ohne übermittelten Broad Consent"): {"gesamt": (2, 5), "2026-01": (2, 5)}}
+        series = {"resolution": "month", "periods": ["2026-01", "gesamt"], "rows": series_rows("Gesamt", cells) + series_rows("LE-A", cells)}
+        _, db = self.build("--mode", "rd", self.write("rd.json", matrix()), "--time-series", self.write("ts.json", series))
+        blocks = {b for (b,) in db.execute("SELECT DISTINCT block FROM zeitreihe_alle_le")}
+        self.assertTrue(any(b.startswith("Forschungseinwilligung") for b in blocks), blocks)
+
+    def test_an_escaped_label_of_a_csv_is_its_entity(self):
+        d = matrix()
+        for r in d["rows"]:
+            r["values"]["=LE"] = r["values"].pop("LE-B")
+        d["entities"], d["labels"] = ["Gesamt", "LE-A", "=LE"], {"Gesamt": "Gesamt", "LE-A": "LE-A", "=LE": "=LE"}
+        csv_path = self.dir / "ts.csv"
+        csv_path.write_text("LE;Zeitraum;Block;Kennzahl;Wert\n'=LE;2026-01;Fälle;Fallzahl gesamt;3\nGesamt;2026-01;Fälle;Fallzahl gesamt;9\n",
+                            encoding="utf-8")
+        _, db = self.build("--mode", "rd", self.write("rd.json", d), "--time-series", csv_path)
+        self.assertEqual(db.execute("SELECT wert FROM zeitreihe WHERE le = '=LE' AND periode = '2026-01'").fetchone()[0], 3)
+
+    def test_the_marker_of_a_base_reaches_the_views_and_the_page(self):
+        d = matrix(complementary=0)
+        d["rows"][2]["values"]["LE-B"] = {"value": 0, "base": "<5", "percent": None}
+        _, db = self.build("--mode", "rd", self.write("rd.json", d))
+        self.assertEqual(db.execute("SELECT v.nenner_text FROM v_wert v WHERE v.le = 'LE-B' AND v.zeile = 3").fetchone()[0], "<5")
+        self.assertIn('" · Basis " + w.nenner_text', bd.TEMPLATE.read_text(encoding="utf-8"))
+
+    def test_raw_rd_with_min_cell_has_bounds(self):
+        _, db = self.build("--mode", "datenkranz", "--min-cell", "5", self.write("export.json", submissions(n_a=23, n_b=9)))
+        self.assertEqual(db.execute("SELECT MIN(wert_min) FROM wert_stand WHERE unterdrueckt = 1").fetchone()[0], 1)
+        self.assertEqual(db.execute("SELECT MAX(ergaenzende_unterdrueckung) FROM datenstand").fetchone()[0], 0)
 
 
 class DecisionTests(Base):

@@ -498,6 +498,10 @@ class Export:
             # the table of the rows reopened
             rest = buf[pos + 1:] + f.read()
         tail = self._parse('{"tables":[{"rows":0' + rest, "end")
+        names = [t.get("name") for t in tables + tail.get("tables", [])[1:] if isinstance(t, dict)]
+        twice = sorted({str(n) for n in names if names.count(n) > 1})
+        if twice:       # which of them would count?
+            raise ValueError(f"{self.path}: table(s) {', '.join(twice)} more than once, not a result of export-datenkranz")
         failures = next((t for t in tail.get("tables", []) if t.get("name") == "failures"), {"rows": []})
         self.failures = len(failures.get("rows", []))
         self.notes = tail.get("notes", self.notes)
@@ -547,16 +551,18 @@ def parse_date(s):
         return None
 
 
-def submitted_order(submitted_at):
-    """The sort key of a submission by submittedAt, parsed (time zones to UTC), else as text after the parsed
-    ones: as the matrix scripts order the submissions of an episode"""
+def submitted_order(submitted_at, content=None):
+    """The sort key of a submission by submittedAt, parsed (time zones to UTC); without a readable submittedAt by
+    metaData.submission.date of the content (its start), and only without that too as text after the dated ones: as
+    the matrix scripts order the submissions of an episode"""
     try:
         t = datetime.fromisoformat(str(submitted_at).replace("Z", "+00:00"))
         if t.tzinfo is not None:
             t = t.astimezone(timezone.utc).replace(tzinfo=None)
         return (0, t, "")
     except ValueError:
-        return (1, datetime.min, str(submitted_at))
+        d = parse_date(dig(content, "metaData", "submission", "date"))
+        return (0, datetime(d.year, d.month, d.day), "") if d else (1, datetime.min, str(submitted_at))
 
 
 def percent(n, base):
@@ -1047,6 +1053,8 @@ def run(export, start=None, end=None, resolution=None):
         # the LE: the site of the export, else the submitterId, as in the matrix scripts; it belongs to the key: the
         # same patient and episode ids at two LEs are two episodes
         le = str(row.get("site") or meta.get("submitterId") or "?")
+        if le.casefold() == TOTAL.casefold():
+            raise ValueError(f"LE {le!r}: the name of the column of all LEs is reserved; rename the site of the export")
         key = json.dumps([le, row.get("useCase"), row.get("patient"), row.get("episodeOfCare")])
         return key, le, meta.get("type") == "test", content
 
@@ -1062,7 +1070,7 @@ def run(export, start=None, end=None, resolution=None):
         if test:
             continue
         rows = pending.setdefault(key, [])
-        rows.append((submitted_order(row.get("submittedAt")), le, content))
+        rows.append((submitted_order(row.get("submittedAt"), content), le, content))
         if len(rows) == expected[key]:
             del pending[key]
             done += 1

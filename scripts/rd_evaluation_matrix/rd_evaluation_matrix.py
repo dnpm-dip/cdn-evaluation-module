@@ -91,6 +91,8 @@ AGE_GROUPS = (NEONATES, CHILDREN, ADOLESCENTS, ADULTS, SENIORS)
 
 GENOME_LIBRARIES = {"wgs": "WGS", "wgs_lr": "lrWGS"}
 OTHER_LIBRARIES = {"panel": "Panel", "wes": "Exom (WES)", "none": "keine (noch nicht sequenziert)"}
+SEQUENCED_LIBRARIES = {"wgs", "wgs_lr", "panel", "wes"}
+UNKNOWN_LIBRARY = "anderer Wert (nicht im Schema)"     # a libraryType the schema doesn't have: tallied, not sequenced
 EXTENTS = {"singleGenome": "Single", "duoGenome": "Duo", "trioGenome": "Trio"}
 
 OTHER_TESTS = "Array, Einzelgentestung, Chromosomenanalyse, andere"
@@ -255,12 +257,13 @@ P_SHORT_MEDICAL = "Medizinische Bearbeitungsdauer unplausibel kurz"
 P_NO_GENOME = "Keine Genomsequenzierung (libraryType panel/wes)"
 P_PRIOR_AFTER_GFK1 = "Vorbefund nach GFK1"
 P_DIAGNOSIS_WITHOUT_GROUP = "Diagnose ohne Erkrankungsgruppe"
+P_AGE = "Alter unplausibel"
 P_NOT_CONVERTED = "Einreichung nicht konvertierbar"
 P_WITHOUT_INITIAL = "Episode ohne Erstmeldung"
 P_UNREADABLE = "Fall nicht auswertbar"
 STALE = "stale"   # losses: non-convertible submissions of an evaluated episode
 PROBLEMS = (P_GFK1_AFTER_SUBMISSION, P_GFK2_AFTER_SUBMISSION, P_SHORT_MEDICAL, P_NO_GENOME,
-            P_PRIOR_AFTER_GFK1, P_DIAGNOSIS_WITHOUT_GROUP, P_NOT_CONVERTED, P_WITHOUT_INITIAL, P_UNREADABLE)
+            P_PRIOR_AFTER_GFK1, P_DIAGNOSIS_WITHOUT_GROUP, P_AGE, P_NOT_CONVERTED, P_WITHOUT_INITIAL, P_UNREADABLE)
 
 # Scope of the small-cell suppression (--suppress-scope): only the rows derived from the diagnosis codes (default,
 # decision of the data holders of 26.11.2026: "nur auf die Diagnosen selbst (Diagnosecodes)"), or every count. The
@@ -342,6 +345,7 @@ class Failure:
     case: str
     tan: str
     error: str
+    submitted_at: str = ""      # submittedAt: the failure is dated and ordered by it
 
 
 def load_submissions(path):
@@ -353,7 +357,7 @@ def load_submissions(path):
 def submissions_from(data, path="input"):
     """load_submissions of the parsed input file (monthly_matrices parses it once for RD and oncology)"""
     if isinstance(data, dict) and "tables" in data:
-        tables = {t["name"]: t for t in data["tables"]}
+        tables = tables_of(data, path)
         if "datenkranz" not in tables:
             raise ValueError(f"{path}: no table 'datenkranz', not a result of export-datenkranz")
 
@@ -370,7 +374,7 @@ def submissions_from(data, path="input"):
             if r.get("useCase") in (None, "RD")
         ]
         failures = [
-            Failure(r.get("site"), key(r), r.get("tan"), str(r.get("error") or ""))
+            Failure(r.get("site"), key(r), r.get("tan"), str(r.get("error") or ""), r.get("submittedAt") or "")
             for r in tables.get("failures", {}).get("rows", [])
             if r.get("useCase") in (None, "RD")
         ]
@@ -390,10 +394,22 @@ def submissions_from(data, path="input"):
     raise ValueError(f"{path}: neither a result of export-datenkranz nor a list of submissions")
 
 
+def tables_of(data, path="input"):
+    """The tables of an export by name; refuses a name given twice (which of them would count?)"""
+    names = [t.get("name") for t in data["tables"]]
+    twice = sorted({str(n) for n in names if names.count(n) > 1})
+    if twice:
+        raise ValueError(f"{path}: table(s) {', '.join(twice)} more than once, not a result of export-datenkranz")
+    return {t["name"]: t for t in data["tables"]}
+
+
 def le_of(site, content):
     """The LE of a submission: the site of the export, else the submitterId, else UNKNOWN_LE"""
     submission = ((content if isinstance(content, dict) else {}).get("metaData") or {}).get("submission") or {}
-    return str(site or (submission.get("submitterId") if isinstance(submission, dict) else None) or UNKNOWN_LE)
+    le = str(site or (submission.get("submitterId") if isinstance(submission, dict) else None) or UNKNOWN_LE)
+    if le.casefold() == TOTAL.casefold():
+        raise ValueError(f"LE {le!r}: the name of the column of all LEs is reserved; rename the site of the export")
+    return le
 
 
 def load_linearisation(path):
@@ -432,14 +448,19 @@ def submission_type(content):
 
 def submitted_order(row):
     """Sort key of a submission by submittedAt: parsed, time zones to UTC (a text sort misorders mixed offsets such
-    as "+01:00" and "Z"); a value that can't be parsed sorts after the parsed ones, by its text"""
+    as "+01:00" and "Z"); without a readable submittedAt by metaData.submission.date (its start), and only without
+    that too after the dated ones, by its text"""
     try:
         t = datetime.fromisoformat(str(row.submitted_at).replace("Z", "+00:00"))
         if t.tzinfo is not None:
             t = t.astimezone(timezone.utc).replace(tzinfo=None)
         return (0, t, "")
     except ValueError:
-        return (1, datetime.min, str(row.submitted_at))
+        try:
+            d = submission_date(getattr(row, "content", None))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            d = None
+        return (0, datetime(d.year, d.month, d.day), "") if d else (1, datetime.min, str(row.submitted_at))
 
 
 def submission_date(content):
@@ -452,6 +473,7 @@ class Case:
     le: str
     submissions: list  # non-test, ordered by submittedAt
     reasons: list = None   # SubmissionRow.reason of each submission
+    last_order: tuple = None    # submitted_order of the latest submission
 
     @property
     def latest(self):
@@ -470,7 +492,8 @@ def leistungserbringer(row):
 def build_cases(rows, start=None, end=None):
     """
     The cases (episodes with an initial submission, initial submitted in [start, end)), the
-    number of tests left out, the episodes without initial as (LE, key), and the submitterIds by LE
+    number of tests left out, the episodes without initial as (LE, key, tanC, date of the first submission), and the
+    submitterIds by LE
     """
     by_key = {}
     tests = 0
@@ -491,9 +514,14 @@ def build_cases(rows, start=None, end=None):
     for key, subs in by_key.items():
         # stable sort by the parsed submittedAt (time zones to UTC); equal times keep the order of the input
         subs = sorted(subs, key=submitted_order)
-        case = Case(key, leistungserbringer(subs[0]), [r.content for r in subs], [r.reason for r in subs])
+        case = Case(key, leistungserbringer(subs[0]), [r.content for r in subs], [r.reason for r in subs],
+                    submitted_order(subs[-1]))
+        try:
+            first = submission_date(subs[0].content)        # an episode without initial is dated by its first submission
+        except (KeyError, TypeError, ValueError):
+            first = None
         if not any(submission_type(s) == "initial" for s in case.submissions):
-            without_initial.append((case.le, key, case.latest["metaData"].get("tanC")))
+            without_initial.append((case.le, key, case.latest["metaData"].get("tanC"), first))
             continue
         try:
             initial_date = submission_date(case.initial)
@@ -501,8 +529,8 @@ def build_cases(rows, start=None, end=None):
             initial_date = None
         if initial_date is None:
             # an initial submission without a readable date belongs to no period: like an episode without initial
-            # submission (counted in the plausibility checks of every matrix of a run), not an abort of the whole run
-            without_initial.append((case.le, key, case.latest["metaData"].get("tanC")))
+            # submission (counted by its first submission's date), not an abort of the whole run
+            without_initial.append((case.le, key, case.latest["metaData"].get("tanC"), first))
             continue
         if (start and initial_date < start) or (end and initial_date >= end):
             continue
@@ -557,21 +585,25 @@ def permits_research_use(research_consents, reference_date):
             and (end is None or end >= reference_date)
         )
 
-    decisions = {}
+    decisions, denied = {}, set()
     for rc in research_consents:
         consent = rc.get("scope")
         if not isinstance(consent, dict):
             continue
         for code in RESEARCH_PROVISIONS:
-            if decisions.get(code) is False:  # a denial wins
+            if code in denied:  # an explicit denial wins
                 continue
             provision = find(consent, code)
             if provision is None:
                 decisions.pop(code, None)
             elif provision.get("type") == "permit" and (parse_date((provision.get("period") or {}).get("start")) or date.min) > reference_date:
                 continue    # a permit that starts after the date is not in effect yet: it neither permits nor denies
+            elif provision.get("type") == "permit":
+                # a permit outside its validity (expired) is no denial: it doesn't take back another one, the renewal
+                decisions[code] = decisions.get(code, False) or permitted(provision)
             else:
-                decisions[code] = permitted(provision)
+                decisions[code] = False
+                denied.add(code)
     return any(decisions.values())
 
 
@@ -695,6 +727,8 @@ def evaluate_case(case, reference_date, min_medical_days, follow_up_months=FU_MO
 
     gfk1 = parse_date(meta["molecularBoardDecisionDate"])
     years, days = age(meta["birthDate"], gfk1)
+    if days < 0 or years > 130:
+        problems.append((P_AGE, f"{years} Jahre bei Einschluss (metaData.birthDate {meta['birthDate']}, GFK1 {gfk1})"))
 
     # GFK2: the first case conference after the indication board, over all submissions
     plans = [
@@ -736,6 +770,8 @@ def evaluate_case(case, reference_date, min_medical_days, follow_up_months=FU_MO
                                  "obwohl Sequenzierung und Auswertung dazwischenliegen"))
 
     library_type = diagnosis.get("libraryType") or "none"
+    if library_type not in GENOME_LIBRARIES and library_type not in OTHER_LIBRARIES:
+        library_type = UNKNOWN_LIBRARY
     if library_type in ("panel", "wes"):
         problems.append((P_NO_GENOME,
                          f"case.diagnosisRd.libraryType = {library_type}; das MV GenomSeq verlangt WGS oder lrWGS: "
@@ -795,7 +831,10 @@ def evaluate_case(case, reference_date, min_medical_days, follow_up_months=FU_MO
                        for f in ((s.get("followUp") or {}).get("followUpRds") or []) if isinstance(f, dict)}.values())
     fu_dates = sorted({d for d in (readable(f.get("followUpDate")) for f in fu_entries) if d})
     gfk2 = min(d for d, _ in later) if later else None
-    deceased = any(f.get("vitalStatus") == "deceased" for f in fu_entries)
+    # deceased at the reference date: a follow-up up to it (or undated) with a death up to it (or undated), as the oncology
+    # matrix: a death reported after the reference date doesn't change the state then
+    deceased = any(f.get("vitalStatus") == "deceased" and (readable(f.get("followUpDate")) or date.min) <= reference_date
+                   and (readable(f.get("deathDate")) or date.min) <= reference_date for f in fu_entries)
     molecular = latest.get("molecular") or {}
     variants = [
         {name: v.get(name) not in (None, "", []) for name, _ in VARIANT_FIELDS}
@@ -902,6 +941,11 @@ def quartiles(values):
     return q1, q2, q3
 
 
+def is_sequenced(e):
+    """A case that was sequenced: with indication and a sequencing libraryType of the schema"""
+    return not e.no_indication and e.library_type in SEQUENCED_LIBRARIES
+
+
 def matrix_rows(cases, losses, problem_counts, with_groups, months=(), follow_up_months=FU_MONTHS):
     """The rows of the matrix for a set of cases; the same rows for every set"""
     rows = []
@@ -915,12 +959,12 @@ def matrix_rows(cases, losses, problem_counts, with_groups, months=(), follow_up
         add(section, item, len(hits), len(of), base_label, hits, frozenset(e.key for e in of))
 
     # the diagnosis blocks count only cases that were sequenced: a case without indication or with
-    # libraryType none never gets a GFK2 and would otherwise count as "offen"
-    sequenced = [e for e in cases if not e.no_indication and e.library_type != "none"]
+    # libraryType none (or one the schema doesn't have) never gets a GFK2 and would otherwise count as "offen"
+    sequenced = [e for e in cases if is_sequenced(e)]
 
     s = "Fälle"
     add(s, "Fallzahl gesamt (Episoden mit Erstmeldung)", total, members=frozenset(e.key for e in cases))
-    add(s, "davon nicht sequenziert (keine Indikation oder libraryType none, nicht im Diagnosestatus)", total - len(sequenced),
+    add(s, "davon nicht sequenziert (keine Indikation, libraryType none oder unbekannt, nicht im Diagnosestatus)", total - len(sequenced),
         members=frozenset(e.key for e in cases) - frozenset(e.key for e in sequenced))
     add(s, "Einreichungen nicht konvertierbar (nicht in den Fällen)", losses.get(P_NOT_CONVERTED, 0))
     add(s, "davon Episode mit älterem Stand ausgewertet (eine spätere Einreichung nicht konvertierbar)", losses.get(STALE, 0))
@@ -976,6 +1020,7 @@ def matrix_rows(cases, losses, problem_counts, with_groups, months=(), follow_up
     s = "Sequenzierung (libraryType)"
     for code, label in {**GENOME_LIBRARIES, **OTHER_LIBRARIES}.items():
         count(s, label, lambda e: e.library_type == code)
+    count(s, UNKNOWN_LIBRARY, lambda e: e.library_type == UNKNOWN_LIBRARY)
 
     genome = [e for e in cases if e.library_type in GENOME_LIBRARIES]
     s = "WGS-Seq. Art (Fälle mit WGS/lrWGS)"
@@ -1254,17 +1299,26 @@ def evaluate(rows, failures, heads, start, end, reference_date, min_medical_days
     for e in evaluated:
         for kind, detail in e.problems:
             problem(e.le, kind, e.key, e.tan, detail)
-    for le, key, tan in without_initial:
-        problem(le, P_WITHOUT_INITIAL, key, tan, "nur Folgemeldungen/Ergänzungen/Korrekturen, keine Erstmeldung "
-                "(oder eine Erstmeldung ohne lesbares metaData.submission.date)")
+    def in_period(d):
+        """A loss belongs to the period of its date; an undated one to a run without --from/--until only"""
+        return not (start or end) if d is None else not ((start and d < start) or (end and d >= end))
+
+    for le, key, tan, first in without_initial:
+        if in_period(first):        # dated by its first submission
+            problem(le, P_WITHOUT_INITIAL, key, tan, "nur Folgemeldungen/Ergänzungen/Korrekturen, keine Erstmeldung "
+                    "(oder eine Erstmeldung ohne lesbares metaData.submission.date)")
     evaluated_keys = {e.key for e in evaluated}
+    last_order = {c.key: c.last_order for c in cases if c.key in evaluated_keys}
     stale = Counter()
     for f in failures:
-        if f.case in evaluated_keys:
-            # a later submission of an evaluated episode: the case is evaluated with an older state
+        if not in_period(readable(f.submitted_at)):     # dated by submittedAt
+            continue
+        # stale: the case is evaluated with an older state, the failed submission came after its latest converted one
+        later = f.case in last_order and submitted_order(f) > last_order[f.case]
+        if later:
             stale[str(f.site or "?")] += 1
         problem(str(f.site or "?"), P_NOT_CONVERTED, f.case, f.tan,
-                ("Episode mit älterem Stand ausgewertet; " if f.case in evaluated_keys else "") + f.error[:300])
+                ("Episode mit älterem Stand ausgewertet; " if later else "") + f.error[:300])
 
     les = sorted({e.le for e in evaluated} | {p["le"] for p in problems})
     # plausibility checks counted in cases (submissions for P_NOT_CONVERTED): a case with two problems of a kind counts once

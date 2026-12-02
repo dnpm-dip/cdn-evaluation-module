@@ -148,8 +148,15 @@ status rows, the total matrix minus the other quarters); every `<5` is a count o
 (`"suppressed": {"cells": n, "complementary": 0}` in the JSON). The tables are for the data nodes and the LE
 concerned, not for publication. `--suppress-scope` has `codes` only; the former `diagnoses` and `all` are refused
 with a hint, and results written with them are still read by `fill_template.py` and the dashboard. The submissions
-of an episode are ordered by `submittedAt` parsed as a time (time zones to UTC), as in the oncology matrix; the
-latest one gives the case's state.
+of an episode are ordered by `submittedAt` parsed as a time (time zones to UTC), as in the oncology matrix, a
+submission without a readable `submittedAt` by its `metaData.submission.date`; the latest one gives the case's state.
+As in the oncology matrix, a submission the export couldn't convert counts in the period of its `submittedAt` (stale
+only if it came after the latest converted one), an episode without initial submission in that of its first
+submission; an undated one only in a run without `--from`/`--until`. A `libraryType` the schema doesn't have is
+tallied as `anderer Wert (nicht im Schema)` and not sequenced; a birth date after GFK1 (or more than 130 years
+before) is the plausibility check `Alter unplausibel`. An expired broad consent permit doesn't take back its renewal;
+an explicit denial still wins. The LE names `Gesamt`/`gesamt` are refused, and so is an export with a table name
+twice.
 
 Follow-up (sections `Follow-up (Fälle mit GFK2)`, `Dauer GFK2 bis erstes Follow-up`,
 `Follow-up: Pflichtfelder (Follow-up-Einträge aller Einreichungen)`, not code rows, so exact), the same

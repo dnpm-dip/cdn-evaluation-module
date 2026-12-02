@@ -4,6 +4,8 @@ python3 -m unittest discover -s scripts/data_quality_mvh"""
 import contextlib
 import io
 import json
+import os
+import tempfile
 import unittest
 
 import data_quality_mvh as dq
@@ -52,6 +54,29 @@ class PrivacyTests(unittest.TestCase):
         with self.assertRaises(SystemExit) as caught:
             quiet(dq.main, ["missing.json", "--per-q"])
         self.assertEqual(caught.exception.code, 2)
+
+
+class CountingTests(unittest.TestCase):
+
+    def test_a_submission_without_submitted_at_is_ordered_by_its_date(self):
+        rows = [row(submission("t1", case=rd_case(libraryType="wgs"), date="2026-03-01"), submitted_at="unreadable"),
+                row(submission("t2", "correction", case=rd_case(libraryType="panel"), date="2026-03-05"))]
+        section = evaluate(rows)
+        self.assertEqual((cell(section, 20, "panel")[0], cell(section, 20, "wgs")[0]), (1, 0))
+
+    def test_the_name_of_the_total_is_no_le(self):
+        with self.assertRaises(ValueError):
+            evaluate([row(submission("t1"), site="Gesamt")])
+
+    def test_a_table_twice_is_refused(self):
+        data = {"tables": [{"name": "datenkranz", "rows": [row(submission("t1"))]},
+                           {"name": "datenkranz", "rows": [row(submission("t2"), patient="p2")]}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "dup.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+            with self.assertRaises(ValueError):
+                list(dq.Export(path).rows())
 
 
 if __name__ == "__main__":

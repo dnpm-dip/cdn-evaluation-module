@@ -345,7 +345,9 @@ class OutputTests(unittest.TestCase):
             with open(os.path.join(tmp, "out", "rd", "rd_gesamt.json"), encoding="utf-8") as f:
                 result = json.load(f)
         self.assertEqual(rdt.get(result, "Fälle", "Fallzahl gesamt (Episoden mit Erstmeldung)"), 2)
-        self.assertEqual(rdt.get(result, "Fälle", "Episoden ohne Erstmeldung (nicht in den Fällen)"), 1)
+        # undated, it belongs to no period and so to a run without --from/--until only (02.12.2026), not to the
+        # total of the periods
+        self.assertEqual(rdt.get(result, "Fälle", "Episoden ohne Erstmeldung (nicht in den Fällen)"), 0)
 
 
 class WriteTests(unittest.TestCase):

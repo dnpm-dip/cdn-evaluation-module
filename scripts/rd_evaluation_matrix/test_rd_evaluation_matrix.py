@@ -391,7 +391,7 @@ class RowTests(unittest.TestCase):
         self.assertEqual(problems(result, rdm.P_NO_GENOME), 1)          # t4
         self.assertEqual(get(result, "Indikation", "Keine Indikation zur Genomsequenzierung (metaData.decisionToInclude = false)"), 1)
         # t3 was not sequenced: counted as a case, but not in the diagnosis status (it would be "offen" forever)
-        self.assertEqual(get(result, "Fälle", "davon nicht sequenziert (keine Indikation oder libraryType none, nicht im Diagnosestatus)"), 1)
+        self.assertEqual(get(result, "Fälle", "davon nicht sequenziert (keine Indikation, libraryType none oder unbekannt, nicht im Diagnosestatus)"), 1)
         self.assertEqual([get(result, "Diagnosestatus (alle Fälle)", s) for s in
                           ("Diagnose", "Unklar", "Undiagnostiziert", "offen (Undiagnostiziert, noch keine GFK2)")], [1, 2, 1, 0])
         self.assertEqual(get(result, "Diagnosestatus (alle Fälle)", "Diagnose", field="base"), 4)

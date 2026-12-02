@@ -8,9 +8,10 @@ import json
 import os
 import tempfile
 import unittest
+from datetime import date
 
 import dnpm_evaluation_matrix as dm
-from test_dnpm_evaluation_matrix import REFERENCE, datenkranz, get, row
+from test_dnpm_evaluation_matrix import MDAT_RESEARCH_USE, REFERENCE, datenkranz, get, row
 
 
 def export(rows, failures=()):
@@ -103,6 +104,54 @@ class PrivacyTests(unittest.TestCase):
                 os.remove(os.path.join(tmp, leftover))
             quiet(dm.main, [source, "--output", out])
             self.assertTrue(os.path.exists(out + ".json"))
+
+
+def consent(kind, start, end=None):
+    """A FHIR Consent with one research provision"""
+    return {"resourceType": "Consent", "provision": {"type": "deny", "provision": [
+        {"type": kind, "period": {"start": start, **({"end": end} if end is not None else {})},
+         "code": [{"coding": [{"code": MDAT_RESEARCH_USE}]}]}]}}
+
+
+class CountingTests(unittest.TestCase):
+
+    def test_an_undated_submission_belongs_to_an_unbounded_run_only(self):
+        undated = datenkranz("T9", type_="test")
+        del undated["metaData"]["submission"]["date"]
+        rows = [row("a", datenkranz("T1", submitted="2025-02-01")), dm.SubmissionRow("b", "unreadable", undated, "LE-A")]
+        q1 = evaluate(rows, start=date(2025, 1, 1), end=date(2025, 4, 1))[0]
+        whole = evaluate(rows)[0]
+        tests = ("Einreichungen (nach Einreichungsdatum)", "Einreichungen test")
+        self.assertEqual((get(q1, *tests), get(whole, *tests)), (0, 1))
+
+    def test_an_expired_permit_and_its_renewal(self):
+        at = date(2025, 3, 1)
+        expired, renewal = consent("permit", "2023-02-01", "2025-02-01"), consent("permit", "2025-02-02", "2030-01-01")
+        self.assertTrue(dm.permits_research_use([{"scope": expired}, {"scope": renewal}], at))
+        self.assertFalse(dm.permits_research_use([{"scope": consent("deny", "2023-02-01")}, {"scope": renewal}], at))
+
+    def test_an_unreadable_end_is_no_open_end(self):
+        at = date(2025, 3, 1)
+        self.assertFalse(dm.permits_research_use([{"scope": consent("permit", "2025-01-01", "invalid")}], at))
+        self.assertTrue(dm.permits_research_use([{"scope": consent("permit", "2025-01-01")}], at))
+
+    def test_a_submission_without_submitted_at_is_ordered_by_its_date(self):
+        rows = [row("a", datenkranz("A1", submitted="2025-03-01"), submitted_at="x"),
+                row("a", datenkranz("A2", type_="correction", submitted="2025-03-05", library="panel"))]
+        self.assertEqual(get(evaluate(rows)[0], "Sequenzierung (libraryType, eingeschlossene Fälle)", "Panel"), 1)
+
+    def test_the_name_of_the_total_is_no_le(self):
+        with self.assertRaises(ValueError):
+            evaluate([row("a", datenkranz("A"), site="Gesamt")])
+
+    def test_a_table_twice_is_refused(self):
+        data = export([export_row(datenkranz("A"))])
+        data["tables"].append({"name": "datenkranz", "rows": [export_row(datenkranz("B"), patient="p2")]})
+        with self.assertRaises(ValueError):
+            dm.submissions_from(data)
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError):
+                dm.load_submissions(write_export(tmp, data))
 
 
 if __name__ == "__main__":

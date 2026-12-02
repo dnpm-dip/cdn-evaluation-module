@@ -11,7 +11,9 @@ import unittest
 
 import rd_evaluation_matrix as rdm
 import rd_time_series as ts
-from test_rd_evaluation_matrix import HEADS, REFERENCE, datenkranz, get, row
+from datetime import date
+
+from test_rd_evaluation_matrix import HEADS, MDAT_RESEARCH_USE, REFERENCE, datenkranz, get, row
 
 
 def export(rows, failures=()):
@@ -127,6 +129,112 @@ class PrivacyTests(unittest.TestCase):
                 os.remove(os.path.join(tmp, leftover))
             quiet(rdm.main, [source, "--output", out])
             self.assertTrue(os.path.exists(out + ".json"))
+
+
+def consent(*provisions):
+    """A FHIR Consent with research provisions (type, start, end)"""
+    return {"resourceType": "Consent", "provision": {"type": "deny", "provision": [
+        {"type": kind, "period": {"start": start, **({"end": end} if end else {})},
+         "code": [{"coding": [{"code": MDAT_RESEARCH_USE}]}]} for kind, start, end in provisions]}}
+
+
+LOSSES = ("Fälle", "Episoden ohne Erstmeldung (nicht in den Fällen)")
+FAILED = ("Fälle", "Einreichungen nicht konvertierbar (nicht in den Fällen)")
+STALE = ("Fälle", "davon Episode mit älterem Stand ausgewertet (eine spätere Einreichung nicht konvertierbar)")
+
+
+class CountingTests(unittest.TestCase):
+
+    def test_losses_belong_to_the_period_of_their_date(self):
+        rows = [row(f"a{i}", datenkranz(f"A{i}", submitted="2025-11-10")) for i in range(3)]
+        rows += [row(f"b{i}", datenkranz(f"B{i}", submitted="2026-02-10")) for i in range(3)]
+        rows.append(row("x", datenkranz("X", type_="correction", submitted="2026-02-20")))     # no initial
+        failures = [rdm.Failure(None, "f1", "TF1", "conversion failed", "2026-02-21T10:00:00"),
+                    rdm.Failure(None, "f2", "TF2", "conversion failed", "")]                    # undated
+        q4 = evaluate(rows, failures, date(2025, 10, 1), date(2026, 1, 1))[0]
+        q1 = evaluate(rows, failures, date(2026, 1, 1), date(2026, 4, 1))[0]
+        whole = evaluate(rows, failures)[0]
+        self.assertEqual([get(r, *LOSSES) for r in (q4, q1, whole)], [0, 1, 1])
+        self.assertEqual([get(r, *FAILED) for r in (q4, q1, whole)], [0, 1, 2])
+
+    def test_a_failure_before_the_latest_state_is_not_stale(self):
+        rows = [row("a", datenkranz("A1"), "2025-03-01T10:00:00")]
+        earlier = rdm.Failure(None, rows[0].case, "T0", "conversion failed", "2025-02-01T10:00:00")
+        later = rdm.Failure(None, rows[0].case, "T2", "conversion failed", "2025-04-01T10:00:00")
+        self.assertEqual(get(evaluate(rows, [earlier])[0], *STALE), 0)
+        self.assertEqual(get(evaluate(rows, [earlier, later])[0], *STALE), 1)
+
+    def test_the_time_series_reads_the_dip_reason_of_a_list_input(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path, out = os.path.join(tmp, "list.json"), os.path.join(tmp, "ts")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump([{"case": 42, "submittedAt": "2025-03-01T10:00:00", "content": datenkranz("T1"),
+                            "reasonResearchConsentMissing": "patient-inability"}], f)
+            quiet(ts.main, [path, "--output", out])
+            with open(out + ".json", encoding="utf-8") as f:
+                series = json.load(f)
+        values = {r["item"]: r["value"] for r in series["rows"] if r["le"] == rdm.TOTAL and r["period"] == ts.WHOLE}
+        self.assertEqual(values[f"{ts.CONSENT_MISSING_DIP}: Patient nicht einwilligungsfähig"], 1)
+        self.assertEqual(values[f"{ts.CONSENT_MISSING_DIP}: {ts.DIP_NONE}"], 0)
+
+    def test_the_time_series_has_the_populations_of_the_matrix(self):
+        rows = [row("a", datenkranz("A", include=False, library="none", plan_date=None, assessment="noGeneticDiagnosis")),
+                row("b", datenkranz("B")), row("c", datenkranz("C", assessment="noGeneticDiagnosis", plan_date=None))]
+        matrix = evaluate(rows)[0]
+        series = ts.run(rows, [], None, None, REFERENCE, 1)
+        for section, block in (("Diagnosestatus (alle Fälle)", ts.B_STATUS), ("Diagnoserate (abgeschlossene Fälle)", ts.B_RATE)):
+            for r in [r for r in matrix["rows"] if r["section"] == section and "partiell" not in r["item"]]:
+                line = next(x for x in series["rows"] if x["block"] == block and x["item"] == r["item"]
+                            and x["le"] == rdm.TOTAL and x["period"] == ts.WHOLE)
+                self.assertEqual((line["value"], line["base"]), (r["values"][rdm.TOTAL]["value"], r["values"][rdm.TOTAL]["base"]),
+                                 (section, r["item"]))
+
+    def test_an_unknown_library_type_is_not_sequenced(self):
+        result = evaluate([row("a", datenkranz("A", library="bad-code"))])[0]
+        self.assertEqual(get(result, "Diagnosestatus (alle Fälle)", "Diagnose", field="base"), 0)
+        self.assertEqual(get(result, "Sequenzierung (libraryType)", "anderer Wert (nicht im Schema)"), 1)     # rdm.UNKNOWN_LIBRARY
+
+    def test_a_death_after_the_reference_date_doesnt_count_before(self):
+        death = {"followUpDate": "2026-03-01", "vitalStatus": "deceased", "deathDate": "2026-03-01"}
+        rows = [row("a", datenkranz("A", gfk1="2024-01-10", plan_date="2024-02-10", submitted="2024-03-01", follow_up=death))]
+        result = rdm.run(rows, [], HEADS, None, None, date(2025, 3, 31), min_cell=1)
+        item = f"Stand am Stichtag (Intervall 12 Monate): {rdm.FU_DECEASED}"
+        self.assertEqual(get(result, rdm.FU_SECTION, item), 0)
+        self.assertEqual(get(rdm.run(rows, [], HEADS, None, None, date(2026, 3, 31), min_cell=1), rdm.FU_SECTION, item), 1)
+
+    def test_an_expired_permit_and_its_renewal(self):
+        at = date(2025, 3, 1)
+        expired, renewal = consent(("permit", "2023-02-01", "2025-02-01")), consent(("permit", "2025-02-02", "2030-01-01"))
+        self.assertTrue(rdm.permits_research_use([{"scope": expired}, {"scope": renewal}], at))
+        self.assertFalse(rdm.permits_research_use([{"scope": expired}], at))
+        # an explicit denial still wins
+        self.assertFalse(rdm.permits_research_use([{"scope": consent(("deny", "2023-02-01", None))}, {"scope": renewal}], at))
+
+    def test_a_birth_date_after_the_board_is_implausible(self):
+        result = evaluate([row("a", datenkranz("A", birth="2026-12"))])[0]
+        self.assertEqual(get(result, rdm.PROBLEMS_SECTION, "Alter unplausibel"), 1)        # rdm.P_AGE
+
+    def test_a_submission_without_submitted_at_is_ordered_by_its_date(self):
+        rows = [row("a", datenkranz("A1", submitted="2025-03-01"), ""),
+                row("a", datenkranz("A2", type_="correction", submitted="2025-03-05", library="panel"), "2025-03-05T10:00:00")]
+        self.assertEqual(get(evaluate(rows)[0], "Sequenzierung (libraryType)", "Panel"), 1)
+
+    def test_the_name_of_the_total_is_no_le(self):
+        for site in ("Gesamt", "gesamt"):
+            with self.assertRaises(ValueError):
+                evaluate([row("a", datenkranz("A"), site=site)])
+
+    def test_a_table_twice_is_refused(self):
+        data = export([export_row(datenkranz("A"))])
+        data["tables"].append({"name": "datenkranz", "rows": [export_row(datenkranz("B"), patient="p2")]})
+        with self.assertRaises(ValueError):
+            rdm.submissions_from(data)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "dup.json")
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+            with self.assertRaises(ValueError):
+                ts.load_failures(path)
 
 
 if __name__ == "__main__":

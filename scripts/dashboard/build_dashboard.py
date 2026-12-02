@@ -446,6 +446,9 @@ def load_submissions(path):
     subs, failed = [], defaultdict(int)
     if isinstance(d, dict) and "tables" in d:
         tables = d["tables"] if isinstance(d["tables"], list) else [dict(v, name=k) for k, v in d["tables"].items()]
+        names = [t.get("name") for t in tables]
+        if len(set(map(str, names))) != len(names):        # which of them would count?
+            raise SystemExit(f"{path}: a table name more than once, not an export-datenkranz result")
         for t in tables:
             for r in t.get("rows") or []:
                 if t.get("name") == "failures" or r.get("content") is None:
@@ -464,6 +467,8 @@ def load_submissions(path):
     for key, site, use_case, at, content in subs:
         meta = (content.get("metaData") or {}).get("submission") or {}
         le = str(site or meta.get("submitterId") or "?")
+        if le.casefold() == TOTAL.casefold():
+            raise SystemExit(f"{path}: LE {le!r}: the name of the column of all LEs is reserved")
         uc = use_case or USE_CASE.get(meta.get("diseaseType"), "unbekannt")
         key = json.dumps([le] + key)        # the resolved LE belongs to the episode, also without site
         out.append({"key": key, "le": le, "uc": uc, "at": str(at or meta.get("date") or ""), "type": meta.get("type") or "unbekannt", "content": content})

@@ -73,5 +73,22 @@ class PrivacyTests(Base):
         self.assertEqual(caught.exception.code, 2)
 
 
+class CountingTests(Base):
+
+    def test_a_table_twice_is_refused(self):
+        rows = [{"site": s["site"], "useCase": "RD", "patient": s["case"], "episodeOfCare": "e1", "submittedAt": s["submittedAt"],
+                 "content": s["content"]} for s in submissions(n_a=3, n_b=3)]
+        data = {"tables": [{"name": "datenkranz", "rows": rows[:3]}, {"name": "datenkranz", "rows": rows[3:]}]}
+        with self.assertRaises(SystemExit):
+            self.build("--mode", "datenkranz", self.write("dup.json", data))
+
+    def test_the_name_of_the_total_is_no_le(self):
+        subs = submissions(n_a=3, n_b=3)
+        for s in subs:
+            s["site"] = "Gesamt" if s["site"] == "LE-B" else s["site"]
+        with self.assertRaises(SystemExit):
+            self.build("--mode", "datenkranz", self.write("export.json", subs))
+
+
 if __name__ == "__main__":
     unittest.main()

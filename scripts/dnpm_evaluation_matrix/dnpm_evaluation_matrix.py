@@ -503,6 +503,8 @@ class InputFile:
                 for field in stream.object():
                     if field == "name":
                         table = stream.value()
+                        if table in tables:     # which of them would count?
+                            raise ValueError(f"{self.path}: table {table} more than once, not a result of export-datenkranz")
                         tables.add(table)
                     elif field == "columns":
                         exported = REASON in (stream.value() or [])
@@ -554,8 +556,12 @@ def submissions_from(data, path="input"):
 
     if isinstance(data, dict) and "tables" in data:
         tables = [t for t in data["tables"] if isinstance(t, dict)] if isinstance(data["tables"], list) else []
-        if "datenkranz" not in [t.get("name") for t in tables]:
+        names = [t.get("name") for t in tables]
+        if "datenkranz" not in names:
             raise ValueError(f"{path}: no table 'datenkranz', not a result of export-datenkranz")
+        twice = sorted({str(n) for n in names if names.count(n) > 1})
+        if twice:
+            raise ValueError(f"{path}: table(s) {', '.join(twice)} more than once, not a result of export-datenkranz")
         rows, failures = [], []
         for t in tables:
             exported = REASON in (t.get("columns") or []) if "columns" in t else None
@@ -691,7 +697,10 @@ UNKNOWN_LE = "?"    # neither site nor submitterId: such cases go to no LE's cas
 
 def le_of(site, content):
     """The LE of a submission: the site of the export, else the submitterId, else UNKNOWN_LE"""
-    return str(site or dig(content, "metaData", "submission", "submitterId") or UNKNOWN_LE)
+    le = str(site or dig(content, "metaData", "submission", "submitterId") or UNKNOWN_LE)
+    if le.casefold() == TOTAL.casefold():
+        raise ValueError(f"LE {le!r}: the name of the column of all LEs is reserved; rename the site of the export")
+    return le
 
 
 def leistungserbringer(row):
@@ -700,14 +709,16 @@ def leistungserbringer(row):
 
 
 def submitted_order(row):
-    """The sort key of a submission by submittedAt, parsed (time zones to UTC), else as text after the parsed ones"""
+    """The sort key of a submission by submittedAt, parsed (time zones to UTC); without a readable submittedAt by
+    metaData.submission.date (its start), and only without that too as text after the dated ones"""
     try:
         t = datetime.fromisoformat(str(row.submitted_at).replace("Z", "+00:00"))
         if t.tzinfo is not None:
             t = t.astimezone(timezone.utc).replace(tzinfo=None)
         return (0, t, "")
     except ValueError:
-        return (1, datetime.min, str(row.submitted_at))
+        d = parse_date(dig(getattr(row, "content", None), "metaData", "submission", "date"))
+        return (0, datetime(d.year, d.month, d.day), "") if d else (1, datetime.min, str(row.submitted_at))
 
 
 def initial_submission(case):
@@ -798,25 +809,31 @@ def permits_research_use(research_consents, reference_date):
         return next((p for p in items(top.get("provision")) if isinstance(p, dict) and has_code(p, code)), None)
 
     def permitted(provision):
-        start, end = parse_date(dig(provision, "period", "start")), parse_date(dig(provision, "period", "end"))
-        return (provision.get("type") == "permit" and start is not None
-                and minus_years(reference_date, 5) < start <= reference_date and (end is None or end >= reference_date))
+        start, given_end = parse_date(dig(provision, "period", "start")), dig(provision, "period", "end")
+        end = parse_date(given_end)
+        # an end that can't be read is no open end: the permit is not valid
+        return (provision.get("type") == "permit" and start is not None and minus_years(reference_date, 5) < start <= reference_date
+                and (end >= reference_date if end else given_end in (None, "")))
 
-    decisions = {}
+    decisions, denied = {}, set()
     for rc in items(research_consents):
         consent = dig(rc, "scope")
         if not isinstance(consent, dict):
             continue
         for code in RESEARCH_PROVISIONS:
-            if decisions.get(code) is False:  # a denial wins
+            if code in denied:  # an explicit denial wins
                 continue
             provision = find(consent, code)
             if provision is None:
                 decisions.pop(code, None)
             elif provision.get("type") == "permit" and (parse_date(dig(provision, "period", "start")) or date.min) > reference_date:
                 continue    # a permit that starts after the date is not in effect yet: it neither permits nor denies
+            elif provision.get("type") == "permit":
+                # a permit outside its validity (expired) is no denial: it doesn't take back another one, the renewal
+                decisions[code] = decisions.get(code, False) or permitted(provision)
             else:
-                decisions[code] = permitted(provision)
+                decisions[code] = False
+                denied.add(code)
     return any(decisions.values())
 
 
@@ -1664,7 +1681,8 @@ def run_passes(read_rows, read_failures, start, end, reference_date, min_medical
         return not (cutoff and submission_date(row) and submission_date(row) > cutoff)
 
     def in_range(d):
-        return d is None or not ((start and d < start) or (end and d >= end))
+        """In [start, end); an undated item belongs to a run without --from/--until only (not to every period)"""
+        return not (start or end) if d is None else not ((start and d < start) or (end and d >= end))
 
     # the queries of data_quality_mvh.py (metadata and oncology), fed with the same submissions and episodes
     quality = dq.Evaluation(start, end, diseases=dq.ONCO)
@@ -1685,7 +1703,7 @@ def run_passes(read_rows, read_failures, start, end, reference_date, min_medical
         elif kind == TEST_ROW:
             tests += 1
             fact = submission_fact(row, resolution)
-            if fact.date is None or in_range(fact.date):
+            if in_range(fact.date):
                 test_facts.append(fact)
         elif kind == CASE_ROW:
             if row.case not in expected:
@@ -1736,7 +1754,7 @@ def run_passes(read_rows, read_failures, start, end, reference_date, min_medical
             if in_range(d):
                 problem(problems, case.le, P_WITHOUT_INITIAL, case.key, dig(case.latest, "metaData", "tanC"),
                         "nur Folgemeldungen/Nachmeldungen/Korrekturen, keine Erstmeldung", d)
-        facts = [x for x in (submission_fact(r, resolution) for r in case.rows) if x.date is None or in_range(x.date)]
+        facts = [x for x in (submission_fact(r, resolution) for r in case.rows) if in_range(x.date)]
         return (0 if with_initial else 1, order[key], e, problems, facts)
 
     # pass 2: the cases, each evaluated and dropped once complete

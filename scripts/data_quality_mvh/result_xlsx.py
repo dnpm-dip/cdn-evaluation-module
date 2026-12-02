@@ -126,7 +126,8 @@ def result_sheets(result):
                  "Bezug", "Wert", *(h for n in labels for h in (n, f"{n}: Basis", f"{n}: Anteil (%)")), "Bemerkung"]]
         for r in quality["rows"]:
             cells = [r["values"][e][k] if r["values"] else None for e in entities for k in ("value", "base", "percent")]
-            rows.append([r["sheet_row"], r["section"], r["content"], r["name"], r["query"], r["fields"], r["level"],
+            fields = ", ".join(r["fields"]) if isinstance(r["fields"], list) else r["fields"]    # a list since format 2
+            rows.append([r["sheet_row"], r["section"], r["content"], r["name"], r["query"], fields, r["level"],
                          r["base_label"], r["item"], *cells, r["note"]])
         sheets.append((QUALITY, rows, [7, 14, 24, 36, 36, 40, 16, 40, 34] + [12] * 3 * len(entities) + [60]))
         notes += [[""], [QUALITY], *([n] for n in quality.get("notes", []))]

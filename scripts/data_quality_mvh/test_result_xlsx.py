@@ -125,6 +125,18 @@ class XlsxTests(unittest.TestCase):
         for secret in ("case-key-1", "TAN-1", "Fall nicht auswertbar"):
             self.assertNotIn(secret, xml)
 
+    def test_a_section_of_the_first_format(self):
+        # as written before the lines had "fields" as a list: the paths joined in one text
+        r = result()
+        for line in r["data_quality"]["rows"]:
+            line["fields"] = ", ".join(line["fields"])
+            for key in ("query_id", "special", "stat", "per_case"):
+                del line[key]
+        old = read_xlsx(self.write(r))["Datenqualität"]
+        self.assertEqual(old, read_xlsx(self.write(result()))["Datenqualität"])
+        self.assertIn("molecular.smallVariants[].zygosity, molecular.copyNumberVariants[].zygosity, "
+                      "molecular.structuralVariants[].zygosity", old.values())
+
     def test_a_result_without_the_section(self):
         self.assertEqual(list(read_xlsx(self.write(result(quality=False)))), ["Anzahl", "Basis", "Anteil %", "Hinweise"])
 

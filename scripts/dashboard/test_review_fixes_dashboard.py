@@ -251,6 +251,25 @@ def series_rows(entity, cells):
             for (block, item, base_label), per in cells.items() for period, (value, base) in per.items()]
 
 
+class Round2DatingTests(Base):
+    """The second review of 02.12.2026: the raw dashboard dates as the matrices"""
+
+    def test_submissions_without_date_and_failures_are_dated_as_the_matrices(self):
+        onco = submissions(n_a=1, n_b=0, disease="oncological")[:1]
+        del onco[0]["content"]["metaData"]["submission"]["date"]
+        onco[0]["submittedAt"] = "2026-04-01T00:30:00+02:00"       # 31 March in UTC, as the oncology matrix dates it
+        failure = {"site": "LE-A", "useCase": "MTB", "patient": "x", "episodeOfCare": "e", "submittedAt": "2026-02-10T10:00:00Z"}
+        rows = [{"site": s["site"], "useCase": "MTB", "patient": s["case"], "episodeOfCare": "e1", "submittedAt": s["submittedAt"],
+                 "content": s["content"]} for s in onco]
+        data = {"tables": [{"name": "datenkranz", "rows": rows}, {"name": "failures", "rows": [failure]}]}
+        subs, failed = bd.load_submissions(self.write("export.json", data))
+        (_, result), = bd.datenkranz_results(subs, failed, 0, [("MTB", {"MTB"}, False)])[0]
+        months = lambda item: [p for r in result["time_series"]["rows"] if r["item"] == item
+                               for p, v in r["values"]["Gesamt"].items() if v["value"]]
+        self.assertEqual(months("Fallzahl (Episoden mit Erstmeldung)"), ["2026-03"])
+        self.assertEqual(months("Einreichungen nicht konvertierbar"), ["2026-02"])
+
+
 class Round2DashboardTests(Base):
     """The second review of 02.12.2026"""
 

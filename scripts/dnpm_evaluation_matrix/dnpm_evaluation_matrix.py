@@ -81,6 +81,7 @@ SUBMISSION_TYPES = ("initial", "followup", "addition", "correction", "test")
 LIBRARIES = (("wgs", "WGS"), ("wgs_lr", "lrWGS"), ("wes", "Exom (WES)"), ("panel", "Panel"),
              ("none", "keine Sequenzierung (none)"))
 SEQUENCED = {"wgs", "wgs_lr", "wes", "panel"}
+GENOMES = ("wgs", "wgs_lr")         # whole genome, short or long read
 OTHER = "anderer Wert (nicht im Schema)"
 MISSING = "nicht angegeben"
 
@@ -1300,6 +1301,26 @@ def matrix_rows(cases, subs, losses, problem_counts, reference_date):
     s = "Tumorentität (sequenzierte Fälle)"
     for group in ENTITY_LABELS:
         count(s, group, lambda e: e.entity == group, sequenced, seq_label)
+    # the two sections above crossed: per entity group its libraryType (the rows of a group add up to its base) and
+    # its germline findings by whole genome (wgs or wgs_lr)
+    s = "Sequenzierung nach Tumorentität (eingeschlossene Fälle)"
+    for group in ENTITY_LABELS:
+        of_group = [e for e in included if e.entity == group]
+        for code, label in LIBRARIES + ((MISSING, MISSING), (OTHER, OTHER)):
+            count(s, f"{group}: {label}", lambda e: e.library == code, of_group, f"eingeschlossene Fälle {group}")
+    s = "Keimbahn nach Tumorentität (sequenzierte Fälle)"
+    for group in ENTITY_LABELS:
+        included_group = [e for e in included if e.entity == group]
+        of_group = [e for e in included_group if e.sequenced]
+        genomes = [e for e in of_group if e.library in GENOMES]
+        count(s, f"{group}: sequenziert", lambda e: e.sequenced, included_group, f"eingeschlossene Fälle {group}")
+        count(s, f"{group}: WGS oder lrWGS", lambda e: e.library in GENOMES, of_group, f"sequenzierte Fälle {group}")
+        count(s, f"{group}: WGS oder lrWGS, Keimbahnvariante berichtet (genomicSource germline)",
+              lambda e: e.germline_variants, genomes, f"sequenzierte Fälle {group} mit WGS oder lrWGS")
+        count(s, f"{group}: Keimbahndiagnose bestätigt (germlineDiagnosisConfirmed)", lambda e: e.germline, of_group,
+              f"sequenzierte Fälle {group}")
+        count(s, f"{group}: WGS oder lrWGS, Keimbahndiagnose bestätigt (germlineDiagnosisConfirmed)",
+              lambda e: e.germline, genomes, f"sequenzierte Fälle {group} mit WGS oder lrWGS")
     s = "Diagnose: Kodierung"
     count(s, "Histologie ICD-O-3-M mit Verhaltenscode", lambda e: e.behaviour is not None)
     for code, label in BEHAVIOUR:

@@ -1089,6 +1089,13 @@ def run(export, start=None, end=None, resolution=None):
 # Output
 # ---------------------------------------------------------------------------------------------
 
+def delimiter_argument(text):
+    """--delimiter of the command lines: one character, checked before anything is written or deleted"""
+    if len(text) != 1 or text in ('"', "\r", "\n"):
+        raise argparse.ArgumentTypeError(f"a CSV delimiter is one character other than a quote or line break: {text!r}")
+    return text
+
+
 def text_cell(x):
     """A text of the export as CSV cell: not read as a formula by a spreadsheet"""
     return f"'{x}" if isinstance(x, str) and (x[:1] in ("\t", "\r", "\n") or x.lstrip()[:1] in ("=", "+", "-", "@")) else x
@@ -1148,7 +1155,7 @@ def main(argv=None):
     parser.add_argument("--per-le", action="store_true",
                         help="also one CSV per LE (and quarter), <output>[_<quarter>]_<LE>.csv, with the columns of that LE and of all LEs")
     parser.add_argument("--output", default="datenqualitaet.csv", help="CSV file to write (default: %(default)s)")
-    parser.add_argument("--delimiter", default=";", help="CSV delimiter (default: %(default)s, for Excel with German locale)")
+    parser.add_argument("--delimiter", type=delimiter_argument, default=";", help="CSV delimiter (default: %(default)s, for Excel with German locale)")
     args = parser.parse_args(argv)
 
     try:

@@ -2010,16 +2010,28 @@ def write_outputs(output, result, delimiter=";", xlsx=False, issues=None):
     refuse_earlier_case_files(output)
     cases = None if issues is None else case_file_paths(
         output, list(dict.fromkeys(result["entities"][1:] + [p["le"] for p in issues])))
-    with open(f"{output}.json", "w", encoding="utf-8") as f:
-        json.dump(result, f, ensure_ascii=False, indent=1)
-    write_csv(f"{output}.csv", result, delimiter)
-    write_series_csv(f"{output}_zeitreihe.csv", result, delimiter)
-    if xlsx:
-        result_xlsx.write_result(f"{output}.xlsx", result)
-    if cases is not None:
-        write_case_files(cases, issues, result["labels"], delimiter)
-    return ([f"{output}.json", f"{output}.csv", f"{output}_zeitreihe.csv"] + [f"{output}.xlsx"] * xlsx
-            + list((cases or {}).values()))
+    paths = ([f"{output}.json", f"{output}.csv", f"{output}_zeitreihe.csv"] + [f"{output}.xlsx"] * xlsx
+             + list((cases or {}).values()))
+    # each file is written under a new name first and replaces an earlier one only when all are written: an error
+    # leaves the files of an earlier run as they were and removes only what this run wrote
+    part = {p: p + ".part" for p in paths}
+    try:
+        with open(part[paths[0]], "w", encoding="utf-8") as f:
+            json.dump(result, f, ensure_ascii=False, indent=1)
+        write_csv(part[paths[1]], result, delimiter)
+        write_series_csv(part[paths[2]], result, delimiter)
+        if xlsx:
+            result_xlsx.write_result(part[f"{output}.xlsx"], result)
+        if cases is not None:
+            write_case_files({le: part[p] for le, p in cases.items()}, issues, result["labels"], delimiter)
+        for p in paths:
+            os.replace(part[p], p)
+    except BaseException:
+        for p in part.values():
+            if os.path.exists(p):
+                os.remove(p)
+        raise
+    return paths
 
 
 IGNORED_RUECKFRAGEN = ("--rueckfragen-per-le has no effect any more: no case lists (Rückfragen) are written; use "
@@ -2042,7 +2054,7 @@ def main(argv=None):
     parser.add_argument("--resolution", choices=(MONTH, QUARTER), default=MONTH, help="of the time series (default: %(default)s)")
     parser.add_argument("--min-medical-days", type=int, default=14,
                         help="shorter durations from GFK1 to GFK2 count as implausibly short (default: %(default)s)")
-    parser.add_argument("--delimiter", default=";", help="CSV delimiter (default: %(default)s, for Excel with German locale)")
+    parser.add_argument("--delimiter", type=dq.delimiter_argument, default=";", help="CSV delimiter (default: %(default)s, for Excel with German locale)")
     parser.add_argument("--output", default="dnpm-evaluation-matrix", help="output path without extension (default: %(default)s)")
     parser.add_argument("--xlsx", action="store_true",
                         help="also write <output>.xlsx (matrix as counts, bases and shares, data quality, notes), without "

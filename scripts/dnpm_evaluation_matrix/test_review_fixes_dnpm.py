@@ -9,6 +9,7 @@ import os
 import tempfile
 import unittest
 from datetime import date
+from unittest import mock
 
 import dnpm_evaluation_matrix as dm
 from test_dnpm_evaluation_matrix import MDAT_RESEARCH_USE, REFERENCE, datenkranz, get, row
@@ -175,6 +176,21 @@ class DecisionTests(unittest.TestCase):
         built, *_ = dm.build_cases(rows)
         e = dm.evaluate_case(built[0], REFERENCE, 14)
         self.assertEqual((e.has_molecular, len(e.small), e.has_plan, len(e.therapies)), (True, 1, True, 1))
+
+
+class WriteTests(unittest.TestCase):
+
+    def test_an_error_leaves_nothing_of_the_run(self):
+        result, _ = evaluate([row("a", datenkranz("A"))])
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(dm, "write_series_csv", side_effect=OSError("disk full")), self.assertRaises(OSError):
+                dm.write_outputs(os.path.join(tmp, "out"), result)
+            self.assertEqual(os.listdir(tmp), [])
+
+    def test_a_bad_delimiter_is_refused(self):
+        with self.assertRaises(SystemExit) as caught:
+            quiet(dm.main, ["missing.json", "--delimiter", "xx"])
+        self.assertEqual(caught.exception.code, 2)
 
 
 if __name__ == "__main__":

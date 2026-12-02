@@ -323,8 +323,13 @@ there are no empty leading periods; `--from`/`--until` (`YYYY-MM` or `YYYY-Qn`) 
 
 `--reference-date` is the same for all periods. By default no file contains case keys or TANs; with
 `--export-case-ids-with-issues` the case files per LE are written for every period (see above). An `--output-dir`
-with files of an earlier run is refused (`--replace` deletes the old `rd_*`/`dnpm_*` files first, also the case lists
-`*_faelle_mit_auffaelligkeiten_*.csv` and the `*_rueckfragen*.csv` of versions before 12/2026): an old period's JSON would otherwise end up next to the new ones.
+with files of an earlier run is refused (`--replace` replaces them: the files this script names `rd_<period>…`/
+`dnpm_<period>…`, also the case lists `*_faelle_mit_auffaelligkeiten_*.csv` and the `*_rueckfragen*.csv` of versions
+before 12/2026, and nothing else): an old period's JSON would otherwise end up next to the new ones. Every result is
+computed before anything is written, the files are written into a new folder beside them and moved into place only
+when all are written; the earlier files are deleted only then, so a failing run leaves the earlier delivery as it was.
+Options such as `--delimiter` are checked before anything is read, deleted or written. The scripts
+`rd_evaluation_matrix.py` and `dnpm_evaluation_matrix.py` likewise write each file under a new name first.
 Every result has the data-quality queries of its use case and period under `data_quality`. With `--xlsx` each result
 is also written as workbook (`rd_<period>.xlsx`, `dnpm_<period>.xlsx`, also `gesamt`; sheets as above), in the same run and without a template:
 ```

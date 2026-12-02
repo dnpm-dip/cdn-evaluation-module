@@ -800,7 +800,7 @@ def main(argv=None):
     parser.add_argument("--follow-up-due-days", type=int,
                         help="also report the follow-ups of the cases whose GFK2 is at least this many days before "
                              "the reference date, and those within as many days after the GFK2 (default: not reported)")
-    parser.add_argument("--delimiter", default=";", help="CSV delimiter (default: %(default)s, for Excel with German locale)")
+    parser.add_argument("--delimiter", type=rdm.dq.delimiter_argument, default=";", help="CSV delimiter (default: %(default)s, for Excel with German locale)")
     parser.add_argument("--output", default="rd-time-series", help="output path without extension (default: %(default)s)")
     args = parser.parse_args(argv)
     if args.start and args.end and args.start >= args.end:

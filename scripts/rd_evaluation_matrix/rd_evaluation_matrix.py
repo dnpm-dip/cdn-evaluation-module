@@ -1516,15 +1516,20 @@ def write_outputs(output, result, delimiter=";", xlsx=False, issues=None):
     cases = None if issues is None else case_file_paths(
         output, list(dict.fromkeys(result["entities"][1:] + [p["le"] for p in issues])))
     paths = [f"{output}.json", f"{output}.csv"] + [f"{output}.xlsx"] * xlsx + list((cases or {}).values())
+    # each file is written under a new name first and replaces an earlier one only when all are written: an error
+    # leaves the files of an earlier run as they were and removes only what this run wrote
+    part = {p: p + ".part" for p in paths}
     try:
-        write_json(paths[0], result)
-        write_csv(paths[1], result, delimiter)
+        write_json(part[paths[0]], result)
+        write_csv(part[paths[1]], result, delimiter)
         if xlsx:
-            result_xlsx.write_result(f"{output}.xlsx", result)
+            result_xlsx.write_result(part[f"{output}.xlsx"], result)
         if cases is not None:
-            write_case_files(cases, issues, result["labels"], delimiter)
+            write_case_files({le: part[p] for le, p in cases.items()}, issues, result["labels"], delimiter)
+        for p in paths:
+            os.replace(part[p], p)
     except BaseException:
-        remove_files(paths)
+        remove_files(part.values())
         raise
     return paths
 
@@ -1563,7 +1568,7 @@ def main(argv=None):
     parser.add_argument("--follow-up-months", type=int, default=FU_MONTHS,
                         help="follow-up interval: due one interval after GFK2, current with a follow-up in the interval "
                              "before the reference date (default: %(default)s)")
-    parser.add_argument("--delimiter", default=";", help="CSV delimiter (default: %(default)s, for Excel with German locale)")
+    parser.add_argument("--delimiter", type=dq.delimiter_argument, default=";", help="CSV delimiter (default: %(default)s, for Excel with German locale)")
     parser.add_argument("--output", default="rd-evaluation-matrix", help="output path without extension (default: %(default)s)")
     parser.add_argument("--xlsx", action="store_true",
                         help="also write <output>.xlsx (matrix as counts, bases and shares, data quality, notes), "

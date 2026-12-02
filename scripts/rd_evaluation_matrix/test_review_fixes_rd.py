@@ -8,6 +8,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 import rd_evaluation_matrix as rdm
 import rd_time_series as ts
@@ -289,6 +290,51 @@ class DecisionTests(unittest.TestCase):
         rows = [row("b", datenkranz("B1", plan={"carePlanRd": {"studyRecommended": True}}), "2025-03-01T10:00:00"),
                 row("b", datenkranz("B2", type_="correction", submitted="2025-03-05", plan_date=None), "2025-03-05T10:00:00")]
         self.assertEqual(get(evaluate(rows)[0], "Weiterempfehlungen", "1) Klinische Studie"), 1)
+
+
+class WriteTests(unittest.TestCase):
+
+    def test_an_error_leaves_the_earlier_outputs(self):
+        result, _ = evaluate([row("a", datenkranz("A"))])
+        with tempfile.TemporaryDirectory() as tmp:
+            out = os.path.join(tmp, "old")
+            for ext in (".json", ".csv", ".xlsx"):
+                with open(out + ext, "w") as f:
+                    f.write("earlier run")
+            with mock.patch.object(rdm, "write_csv", side_effect=OSError("disk full")), self.assertRaises(OSError):
+                rdm.write_outputs(out, result, xlsx=True)
+            for ext in (".json", ".csv", ".xlsx"):
+                with open(out + ext) as f:
+                    self.assertEqual(f.read(), "earlier run", ext)
+            self.assertEqual(sorted(os.listdir(tmp)), ["old.csv", "old.json", "old.xlsx"])
+
+    def test_a_bad_delimiter_is_refused_before_anything_is_read_or_written(self):
+        for main in (rdm.main, ts.main):
+            with self.assertRaises(SystemExit) as caught:
+                quiet(main, ["missing.json", "--delimiter", "xx"])
+            self.assertEqual(caught.exception.code, 2)
+
+    def test_the_template_refilled_has_nothing_of_the_earlier_result(self):
+        try:
+            import fill_template
+            import openpyxl
+        except ImportError:
+            self.skipTest("openpyxl not installed")
+        two = [rdm.SubmissionRow(f"{le}{i}", "2025-03-01T10:00:00", datenkranz(f"{le}{i}"), le, "patient-refusal")
+               for le in ("LE-A", "LE-B") for i in range(2)]
+        one = [rdm.SubmissionRow("A0", "2025-03-01T10:00:00", datenkranz("A0"), "LE-A")]
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = {name: os.path.join(tmp, name) for name in ("two.json", "one.json", "t.xlsx", "filled.xlsx", "again.xlsx")}
+            rdm.write_json(paths["two.json"], evaluate(two)[0])
+            rdm.write_json(paths["one.json"], evaluate(one)[0])
+            quiet(fill_template.main, [paths["two.json"], paths["t.xlsx"], "--new-template"])
+            quiet(fill_template.main, [paths["two.json"], paths["t.xlsx"], "--output", paths["filled.xlsx"]])
+            self.assertIn(fill_template.REASONS_BY_MONTH, openpyxl.load_workbook(paths["filled.xlsx"]).sheetnames)
+            quiet(fill_template.main, [paths["one.json"], paths["filled.xlsx"], "--output", paths["again.xlsx"]])
+            wb = openpyxl.load_workbook(paths["again.xlsx"])
+            self.assertNotIn(fill_template.REASONS_BY_MONTH, wb.sheetnames)
+            text = " ".join(str(c.value) for ws in wb for r in ws.iter_rows() for c in r if c.value is not None)
+            self.assertNotIn("LE-B", text)
 
 
 if __name__ == "__main__":

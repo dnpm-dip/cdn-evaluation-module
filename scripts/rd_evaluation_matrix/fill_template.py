@@ -159,6 +159,10 @@ def fill_matrix(ws, result, field):
             text(cell, r["values"][entity][field])
     if len(result["entities"]) == 1:   # no LE: drop the placeholder
         ws.cell(HEADER_ROW, FIRST_LE_COL).value = None
+    # a filled workbook used as template: the columns of LEs the result doesn't have are emptied
+    for col in range(FIRST_LE_COL + max(len(result["entities"]) - 1, 1), ws.max_column + 1):
+        for row in [HEADER_ROW] + list(rows.values()):
+            ws.cell(row, col).value = None
 
 
 def suppression_line(result):
@@ -195,6 +199,8 @@ def fill(wb, result):
     ws = wb[NOTES]
     for i, note in enumerate(result["notes"], 2):
         text(ws.cell(i, 1), note).alignment = Alignment(wrap_text=True, vertical="top")
+    for i in range(len(result["notes"]) + 2, ws.max_row + 1):      # notes of an earlier filling
+        ws.cell(i, 1).value = None
 
     fill_by_month(wb, result)
 
@@ -202,10 +208,10 @@ def fill(wb, result):
 def fill_by_month(wb, result):
     """The reasons for a missing broad consent per month of the initial submission: count (share) per LE"""
     monthly = [r for r in result["rows"] if r["section"] == MONTHLY_SECTION]
+    if REASONS_BY_MONTH in wb.sheetnames:       # also that of an earlier filling, when the result has no such rows
+        wb.remove(wb[REASONS_BY_MONTH])
     if not monthly:
         return
-    if REASONS_BY_MONTH in wb.sheetnames:
-        wb.remove(wb[REASONS_BY_MONTH])
     ws = wb.create_sheet(REASONS_BY_MONTH)
     ws["A1"] = MONTHLY_SECTION
     ws["A1"].font = Font(bold=True, size=12)

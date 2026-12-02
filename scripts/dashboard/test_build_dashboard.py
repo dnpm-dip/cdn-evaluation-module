@@ -139,6 +139,23 @@ class MatrixModeTests(Base):
         self.assertTrue({"Rückfragen an LE (Anzahl, Einzelfälle siehe Rückfragen)", "Plausibilitätsprüfungen (Anzahl Fälle)"} <= sections)
         self.assertEqual(db.execute("SELECT COUNT(*) FROM facette WHERE abschnitt LIKE 'Rückfragen%' OR abschnitt LIKE 'Plausibilit%'").fetchone()[0], 0)
 
+    def test_a_case_list_is_refused(self):
+        # a case file of --export-case-ids-with-issues (or a Rückfragen file of an earlier version), by name or by its
+        # columns, as source or as time series: refused, nothing written
+        text = "Prüfung;LE;Fall;Einreichung (tanC);Detail\nFall nicht auswertbar;LE-A;SECRET-CASE-9;SECRET-TAN-9;x\n"
+        rd = self.write("rd.json", matrix())
+        for name in ("rd_gesamt_faelle_mit_auffaelligkeiten_LE-A.csv", "m_rueckfragen_LE-A.csv", "renamed.csv"):
+            case_list = self.dir / name
+            case_list.write_text(text, encoding="utf-8-sig")
+            for args in (("--mode", "rd", rd, "--time-series", case_list), ("--mode", "rd", case_list), (case_list,)):
+                with self.subTest(name=name, args=args), self.assertRaises(SystemExit) as refused:
+                    self.build(*args)
+                self.assertNotIn("SECRET", str(refused.exception))
+                # by name, or by the columns of a time series; a renamed one as source isn't JSON
+                expected = "not readable" if name == "renamed.csv" and "--time-series" not in args else "a case list"
+                self.assertIn(expected, str(refused.exception))
+                self.assertFalse((self.dir / "dashboard.html").exists())
+
     def test_bounds_only_without_complementary_suppression(self):
         p = self.write("rd.json", matrix(complementary=0))
         _, db = self.build(p)

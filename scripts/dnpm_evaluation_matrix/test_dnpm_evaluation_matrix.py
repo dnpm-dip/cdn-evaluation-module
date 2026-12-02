@@ -1,6 +1,7 @@
 """Tests of dnpm_evaluation_matrix.py: python3 -m unittest discover -s scripts/dnpm_evaluation_matrix"""
 
 import contextlib
+import csv
 import io
 import json
 import os
@@ -129,6 +130,27 @@ def cases(*contents, **kwargs):
 def problems(result, kind, entity=dm.TOTAL):
     """The count of a plausibility check (the result has no case list)"""
     return get(result, dm.PROBLEMS_SECTION, kind, entity)
+
+
+def same_files(test, a, b, names):
+    """The files of two runs are the same: byte for byte, a workbook member for member (its zip entries carry the time
+    of writing)"""
+    for name in names:
+        pa, pb = os.path.join(a, name), os.path.join(b, name)
+        if name.endswith(".xlsx"):
+            with zipfile.ZipFile(pa) as za, zipfile.ZipFile(pb) as zb:
+                test.assertEqual(za.namelist(), zb.namelist(), name)
+                for n in za.namelist():
+                    test.assertEqual(za.read(n), zb.read(n), (name, n))
+        else:
+            with open(pa, "rb") as fa, open(pb, "rb") as fb:
+                test.assertEqual(fa.read(), fb.read(), name)
+
+
+def case_file(path):
+    """The lines of a case file of --export-case-ids-with-issues, as dicts"""
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        return list(csv.DictReader(f, delimiter=";"))
 
 
 def identifiers_in(directory, secrets, skip=()):
@@ -776,26 +798,36 @@ class PropertyTests(unittest.TestCase):
 
 class LeakTests(unittest.TestCase):
 
-    def test_no_output_has_a_case_identifier(self):
-        # plausibility checks of every kind of case: GFK2 after the submission, TNM, an episode without initial, an
-        # unreadable case, a failed conversion; counted per LE, but no patient or episode id or TAN in any file
-        contents = [datenkranz("TAN-SECRET-0", mtb="2025-04-01"), datenkranz("TAN-SECRET-1", tnm=("cT1",)),
-                    datenkranz("TAN-SECRET-2", type_="followup"), datenkranz("TAN-SECRET-3", birth=None)]
-        rows = [{"site": "LE-A", "useCase": "MTB", "patient": f"PATIENT-SECRET-{i}", "episodeOfCare": f"EPISODE-SECRET-{i}",
-                 "tan": f"TAN-SECRET-{i}", "submittedAt": "2025-03-01T10:00:00", "content": c} for i, c in enumerate(contents)]
+    @staticmethod
+    def secret_export(path):
+        """Plausibility checks of every kind of case: GFK2 after the submission, TNM, an episode without initial, an
+        unreadable case, a failed conversion (LE-A, ids ...-SECRET-<n>); TNM and an episode without initial (LE-B,
+        ...-SECRET-B<n>)"""
+        contents = [("0", datenkranz("TAN-SECRET-0", mtb="2025-04-01")), ("1", datenkranz("TAN-SECRET-1", tnm=("cT1",))),
+                    ("2", datenkranz("TAN-SECRET-2", type_="followup")), ("3", datenkranz("TAN-SECRET-3", birth=None)),
+                    ("B0", datenkranz("TAN-SECRET-B0", tnm=("cT1",))), ("B1", datenkranz("TAN-SECRET-B1", type_="followup"))]
+        rows = [{"site": "LE-B" if i.startswith("B") else "LE-A", "useCase": "MTB", "patient": f"PATIENT-SECRET-{i}",
+                 "episodeOfCare": f"EPISODE-SECRET-{i}", "tan": f"TAN-SECRET-{i}", "submittedAt": "2025-03-01T10:00:00",
+                 "content": c} for i, c in contents]
         failures = [{"site": "LE-A", "useCase": "MTB", "patient": "PATIENT-SECRET-0", "episodeOfCare": "EPISODE-SECRET-0",
                      "tan": "TAN-SECRET-9", "submittedAt": "2025-04-01T10:00:00", "error": "conversion failed"}]
+        with open(path, "w") as f:
+            json.dump({"tables": [{"name": "datenkranz", "rows": rows}, {"name": "failures", "rows": failures}]}, f)
+
+    def run_main(self, tmp, name, *args):
+        out = os.path.join(tmp, name)
+        os.mkdir(out)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            dm.main([os.path.join(tmp, "export.json"), "--output", os.path.join(out, "m"), "--reference-date", "2026-11-01",
+                     "--xlsx", *args])
+        return out, sorted(os.listdir(out)), err.getvalue()
+
+    def test_no_output_has_a_case_identifier(self):
+        # counted per LE, but no patient or episode id or TAN in any file
         with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "export.json")
-            with open(path, "w") as f:
-                json.dump({"tables": [{"name": "datenkranz", "rows": rows}, {"name": "failures", "rows": failures}]}, f)
-            out = os.path.join(tmp, "out")
-            os.mkdir(out)
-            err = io.StringIO()
-            with contextlib.redirect_stderr(err):
-                dm.main([path, "--output", os.path.join(out, "m"), "--reference-date", "2026-11-01", "--xlsx",
-                         "--rueckfragen-per-le"])
-            files = sorted(os.listdir(out))
+            self.secret_export(os.path.join(tmp, "export.json"))
+            out, files, err = self.run_main(tmp, "out", "--rueckfragen-per-le")
             hits = identifiers_in(out, ("PATIENT-SECRET", "EPISODE-SECRET", "TAN-SECRET"))
             with open(os.path.join(out, "m.json"), encoding="utf-8") as f:
                 result = json.load(f)
@@ -804,7 +836,37 @@ class LeakTests(unittest.TestCase):
         self.assertNotIn("problems", result)
         for kind in (dm.P_GFK2_AFTER_SUBMISSION, dm.P_TNM, dm.P_WITHOUT_INITIAL, dm.P_UNREADABLE, dm.P_NOT_CONVERTED):
             self.assertEqual(problems(result, kind, "LE-A"), 1, kind)
-        self.assertIn("has no effect any more", err.getvalue())
+        self.assertIn("has no effect any more", err)
+        self.assertIn("--export-case-ids-with-issues", err)
+
+    def test_case_files_only_with_the_option_and_each_of_its_le_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.secret_export(os.path.join(tmp, "export.json"))
+            plain, plain_files, _ = self.run_main(tmp, "plain")
+            out, files, err = self.run_main(tmp, "out", "--export-case-ids-with-issues")
+            outputs = ["m.csv", "m.json", "m.xlsx", "m_zeitreihe.csv"]
+            self.assertEqual(plain_files, outputs)
+            self.assertEqual(files, ["m.csv", "m.json", "m.xlsx", "m_faelle_mit_auffaelligkeiten_LE-A.csv",
+                                     "m_faelle_mit_auffaelligkeiten_LE-B.csv", "m_zeitreihe.csv"])
+            same_files(self, plain, out, outputs)                # the result is the same, without identifiers
+            case_files = [f for f in files if "faelle" in f]
+            self.assertEqual(identifiers_in(out, ("PATIENT-SECRET", "EPISODE-SECRET", "TAN-SECRET"), skip=case_files), [])
+            a, b = (case_file(os.path.join(out, f)) for f in case_files)
+            with open(os.path.join(out, "m.json"), encoding="utf-8") as f:
+                result = json.load(f)
+        self.assertIn("do not pass it on to anyone else", err)
+        for le, lines in (("LE-A", a), ("LE-B", b)):
+            self.assertEqual({line["LE"] for line in lines}, {result["labels"][le]})
+            for kind in dm.PROBLEMS:
+                self.assertEqual(sum(line["Prüfung"] == kind for line in lines), problems(result, kind, le), (le, kind))
+        self.assertIn("TAN-SECRET-9", json.dumps(a))
+        self.assertNotIn("SECRET-B", json.dumps(a))
+        self.assertIn("PATIENT-SECRET-B1", json.dumps(b))
+        self.assertNotIn("SECRET-0", json.dumps(b))
+
+    def test_les_with_the_same_file_name_are_refused(self):
+        with self.assertRaises(SystemExit):
+            dm.case_file_paths("m", ["le-a", "LE-A"])
 
 
 class ReviewTests(unittest.TestCase):

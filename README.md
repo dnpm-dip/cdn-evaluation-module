@@ -112,10 +112,18 @@ suppressed `<5`). `result_xlsx.py matrix.json` writes it from a result of an ear
 To fill a styled template instead, `scripts/rd_evaluation_matrix/fill_template.py matrix.json <template.xlsx>` remains
 (openpyxl; the template isn't part of the repository; a template made before 12/2026 has the old section name
 `Rückfragen an LE (…)` in its row keys and is refused: recreate it with `--new-template`).
-No output contains a case key, TAN, episode or patient id: the scripts no longer write case lists (Rückfragen, until
-11/2026 `*_rueckfragen*.csv` and `problems` in the JSON), only the counts. Sites clarify their individual cases in
-their own systems, not from these outputs. `--rueckfragen-per-le` of earlier versions is accepted and has no effect
-(one line on stderr).
+By default no output contains a case key, TAN, episode or patient id: the scripts write no case lists (Rückfragen,
+until 11/2026 `*_rueckfragen*.csv` and `problems` in the JSON), only the counts. Sites clarify their individual cases
+in their own systems, not from these outputs. `--rueckfragen-per-le` of earlier versions is accepted and has no effect
+(one line on stderr); it does not switch the case lists on.
+
+**Case lists only on request: `--export-case-ids-with-issues`** (off by default; `rd_evaluation_matrix.py`,
+`dnpm_evaluation_matrix.py`, `monthly_matrices.py` for the total and every period). It writes the cases with issues
+of each LE into a file of that LE alone, `<output>_faelle_mit_auffaelligkeiten_<LE>.csv` (Prüfung, the category of
+`Plausibilitätsprüfungen (Anzahl Fälle)`; LE; Fall, the case key; Einreichung (tanC); Detail), and no file of all LEs;
+two LEs whose names give the same file name are refused. The files contain case identifiers: each is for the LE
+concerned only and must not be passed on to anyone else (the scripts say so on stderr). The JSON, CSV, `_zeitreihe.csv`
+and xlsx are the same with and without the option, and the dashboard refuses such a file.
 For a total matrix together with matrices per quarter, use `monthly_matrices.py` (below), not separate runs. `--orphanet` is the Orphadata linearisation
 (https://www.orphadata.com/data/xml/en_product7.xml), needed for the disease groups.
 Tests: `python3 -m unittest discover -s scripts/rd_evaluation_matrix`.
@@ -288,9 +296,10 @@ there are no empty leading periods; `--from`/`--until` (`YYYY-MM` or `YYYY-Qn`) 
 - Oncology: **not suppressed** (decision of the data holders, see `scripts/dnpm_evaluation_matrix/README.md`); the
   total matrix carries the time series by the same periods.
 
-`--reference-date` is the same for all periods. No file contains case keys or TANs (see above). An `--output-dir`
+`--reference-date` is the same for all periods. By default no file contains case keys or TANs; with
+`--export-case-ids-with-issues` the case files per LE are written for every period (see above). An `--output-dir`
 with files of an earlier run is refused (`--replace` deletes the old `rd_*`/`dnpm_*` files first, also the case lists
-`*_rueckfragen*.csv` of versions before 12/2026): an old period's JSON would otherwise end up next to the new ones.
+`*_faelle_mit_auffaelligkeiten_*.csv` and the `*_rueckfragen*.csv` of versions before 12/2026): an old period's JSON would otherwise end up next to the new ones.
 Every result has the data-quality queries of its use case and period under `data_quality`. With `--xlsx` each result
 is also written as workbook (`rd_<period>.xlsx`, `dnpm_<period>.xlsx`, also `gesamt`; sheets as above), in the same run and without a template:
 ```

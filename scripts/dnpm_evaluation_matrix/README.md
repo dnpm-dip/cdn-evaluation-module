@@ -31,12 +31,16 @@ Options: `--from`/`--until` (cases by the date of their initial submission, subm
 submissions by their own date), `--cutoff` (data as of a date: later submissions are ignored, so a new export doesn't
 change old periods), `--reference-date` (consent validity, due follow-ups; default `--cutoff`, else today; must
 not be after `--cutoff`), `--resolution month|quarter`, `--min-medical-days` (default 14), `--delimiter`,
-`--output`. `--rueckfragen-per-le` of earlier versions is accepted and has no effect (one line on stderr).
+`--output`, `--export-case-ids-with-issues` (below). `--rueckfragen-per-le` of earlier versions is accepted and has no
+effect (one line on stderr); it does not switch the case lists on.
 
-**No case identifiers.** No output contains a case key, TAN, episode or patient id. The plausibility checks below
-are counted per LE and period in the section `Plausibilitätsprüfungen (Anzahl Fälle)` (until 11/2026 `Rückfragen an
-LE (…)`, with the cases in `*_rueckfragen*.csv`); the script writes no case lists. Sites clarify their individual
-cases in their own systems, not from these outputs.
+**No case identifiers by default.** No output contains a case key, TAN, episode or patient id. The plausibility
+checks below are counted per LE and period in the section `Plausibilitätsprüfungen (Anzahl Fälle)` (until 11/2026
+`Rückfragen an LE (…)`, with the cases in `*_rueckfragen*.csv`); by default the script writes no case lists. Sites
+clarify their individual cases in their own systems, not from these outputs. Only with
+`--export-case-ids-with-issues` (off by default) it also writes `<output>_faelle_mit_auffaelligkeiten_<LE>.csv`: the
+cases with issues of that LE alone (Prüfung; LE; Fall; Einreichung (tanC); Detail), one file per LE and none of all
+LEs, for the LE concerned only and not to be passed on. The other outputs are the same with and without it.
 
 **No suppression.** By decision of the data holders (26.11.2026) the oncology matrix and its time series are not
 suppressed: every count, base, share and statistic is exact, also below 5, and there are no options for it
@@ -71,6 +75,7 @@ export maps to, and the BfArM KDK schema (MVGenomseq_KDK, main of 2026-08-05).
 | `<output>.json` | `title`, `period`, `reference_date`, `cutoff`, `entities` (`Gesamt` + LEs), `labels`, `rows`, `notes`, `time_series`, `data_quality` (no case keys) |
 | `<output>.csv` | LE; Abschnitt; Kategorie; Einheit; Wert; Bezug; Basis; Anteil (%) |
 | `<output>_zeitreihe.csv` | LE; Zeitraum; Abschnitt; Kategorie; Einheit; Wert; Bezug; Basis; Anteil (%) |
+| `<output>_faelle_mit_auffaelligkeiten_<LE>.csv` | only with `--export-case-ids-with-issues`: Prüfung; LE; Fall; Einreichung (tanC); Detail, the cases with issues of that LE, for that LE only |
 
 `rows[]`: `{key, section, item, unit, base_label, values: {entity: {value, base, percent}}}` as in the RD
 script. `time_series`: `{resolution, periods: ["2025-09", ...], rows: [{key, section, item, unit,

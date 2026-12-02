@@ -1,6 +1,7 @@
 """Tests of rd_evaluation_matrix.py: python3 -m unittest discover scripts/rd_evaluation_matrix"""
 
 import contextlib
+import csv
 import io
 import json
 import os
@@ -136,19 +137,43 @@ SECRETS = ("PATIENT-SECRET", "EPISODE-SECRET", "TAN-SECRET")
 
 def secret_export(path):
     """An export-datenkranz file whose cases fail plausibility checks, with distinctive patient and episode ids and
-    TANs (SECRETS): GFK2 after the submission, an episode without initial, an unreadable case, a failed conversion"""
-    def entry(i, content, kind="initial"):
+    TANs (SECRETS): GFK2 after the submission, an episode without initial, an unreadable case, a failed conversion
+    (LE-A, ids ...-SECRET-<n>), GFK2 after the submission and an episode without initial (LE-B, ...-SECRET-B<n>)"""
+    def entry(i, content, kind="initial", site="LE-A"):
         content["metaData"]["submission"]["type"] = kind
-        return {"site": "LE-A", "useCase": "RD", "patient": f"PATIENT-SECRET-{i}", "episodeOfCare": f"EPISODE-SECRET-{i}",
+        return {"site": site, "useCase": "RD", "patient": f"PATIENT-SECRET-{i}", "episodeOfCare": f"EPISODE-SECRET-{i}",
                 "tan": f"TAN-SECRET-{i}", "submittedAt": "2025-03-01T10:00:00", "content": content}
     broken = datenkranz("TAN-SECRET-4")
     del broken["case"]["diagnosisRd"]["diagnosticAssessment"]
     rows = [entry(i, datenkranz(f"TAN-SECRET-{i}", plan_date="2028-01-01", orpha="ORPHA:999")) for i in range(3)]
-    rows += [entry(3, datenkranz("TAN-SECRET-3"), "followup"), entry(4, broken)]
+    rows += [entry(3, datenkranz("TAN-SECRET-3"), "followup"), entry(4, broken),
+             entry("B0", datenkranz("TAN-SECRET-B0", plan_date="2028-01-01"), site="LE-B"),
+             entry("B1", datenkranz("TAN-SECRET-B1"), "followup", site="LE-B")]
     failures = [{"site": "LE-A", "useCase": "RD", "patient": "PATIENT-SECRET-0", "episodeOfCare": "EPISODE-SECRET-0",
                  "tan": "TAN-SECRET-9", "submittedAt": "2025-04-01T10:00:00", "error": "conversion failed"}]
     with open(path, "w") as f:
         json.dump({"tables": [{"name": "datenkranz", "rows": rows}, {"name": "failures", "rows": failures}]}, f)
+
+
+def same_files(test, a, b, names):
+    """The files of two runs are the same: byte for byte, a workbook member for member (its zip entries carry the time
+    of writing)"""
+    for name in names:
+        pa, pb = os.path.join(a, name), os.path.join(b, name)
+        if name.endswith(".xlsx"):
+            with zipfile.ZipFile(pa) as za, zipfile.ZipFile(pb) as zb:
+                test.assertEqual(za.namelist(), zb.namelist(), name)
+                for n in za.namelist():
+                    test.assertEqual(za.read(n), zb.read(n), (name, n))
+        else:
+            with open(pa, "rb") as fa, open(pb, "rb") as fb:
+                test.assertEqual(fa.read(), fb.read(), name)
+
+
+def case_file(path):
+    """The lines of a case file of --export-case-ids-with-issues, as dicts"""
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        return list(csv.DictReader(f, delimiter=";"))
 
 
 def problems(result, kind, entity=rdm.TOTAL):
@@ -965,6 +990,57 @@ class NoIdentifierTests(unittest.TestCase):
                     "<DisorderDisorderAssociation><TargetDisorder><OrphaCode>123456</OrphaCode></TargetDisorder>"
                     "</DisorderDisorderAssociation></DisorderDisorderAssociationList></Disorder></DisorderList></JDBOR>")
         return path
+
+
+class CaseFileTests(unittest.TestCase):
+    """--export-case-ids-with-issues: the cases with issues of each LE in its own file, nowhere else"""
+
+    def run_main(self, tmp, name, *args):
+        out = os.path.join(tmp, name)
+        os.mkdir(out)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            rdm.main([os.path.join(tmp, "export.json"), "--output", os.path.join(out, "m"), "--min-cell", "1", "--xlsx",
+                      "--reference-date", "2026-11-01", *args])
+        return out, sorted(os.listdir(out)), err.getvalue()
+
+    def test_only_with_the_option_and_each_file_of_its_le_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            secret_export(os.path.join(tmp, "export.json"))
+            plain, plain_files, _ = self.run_main(tmp, "plain")
+            old, old_files, _ = self.run_main(tmp, "old", "--rueckfragen-per-le")
+            out, files, err = self.run_main(tmp, "out", "--export-case-ids-with-issues")
+            outputs = ["m.csv", "m.json", "m.xlsx"]
+            self.assertEqual(plain_files, outputs)
+            self.assertEqual(old_files, outputs)                    # the old option doesn't switch the export on
+            self.assertEqual(files, outputs + ["m_faelle_mit_auffaelligkeiten_LE-A.csv", "m_faelle_mit_auffaelligkeiten_LE-B.csv"])
+            same_files(self, plain, out, outputs)                   # the result is the same, without identifiers
+            self.assertEqual(identifiers_in(out, SECRETS, skip=files[3:]), [])
+            a, b = (case_file(os.path.join(out, f)) for f in files[3:])
+            with open(os.path.join(out, "m.json"), encoding="utf-8") as f:
+                result = json.load(f)
+        self.assertIn("m_faelle_mit_auffaelligkeiten_LE-A.csv", err)
+        self.assertIn("do not pass it on to anyone else", err)
+        self.assertEqual(list(a[0]), ["Prüfung", "LE", "Fall", "Einreichung (tanC)", "Detail"])
+        for le, lines in (("LE-A", a), ("LE-B", b)):
+            self.assertEqual({line["LE"] for line in lines}, {result["labels"][le]})
+            # each check as often as counted in the section of the matrix
+            for kind in rdm.PROBLEMS:
+                self.assertEqual(sum(line["Prüfung"] == kind for line in lines), problems(result, kind, le), (le, kind))
+        text_a, text_b = json.dumps(a), json.dumps(b)
+        self.assertIn("PATIENT-SECRET-0", text_a)
+        self.assertIn("TAN-SECRET-9", text_a)                       # the failed conversion
+        self.assertNotIn("SECRET-B", text_a)
+        self.assertIn("PATIENT-SECRET-B0", text_b)
+        self.assertIn("TAN-SECRET-B1", text_b)                      # the episode without initial
+        self.assertNotIn("SECRET-0", text_b)
+        self.assertNotIn("SECRET-9", text_b)
+
+    def test_les_with_the_same_file_name_are_refused(self):
+        for les in (["LE A", "LE_A"], ["le-a", "LE-A"]):
+            with self.assertRaises(SystemExit):
+                rdm.case_file_paths("m", les)
+        self.assertEqual(rdm.case_file_paths("m", ["LE A/1"]), {"LE A/1": "m_faelle_mit_auffaelligkeiten_LE_A_1.csv"})
 
 
 

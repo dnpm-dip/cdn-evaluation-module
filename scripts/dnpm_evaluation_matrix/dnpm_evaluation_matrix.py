@@ -32,8 +32,13 @@ Output (<output> without extension):
                               no case keys either
   <output>.csv                long table LE | Abschnitt | Kategorie | Einheit | Wert | Bezug | Basis | Anteil
   <output>_zeitreihe.csv      long table LE | Zeitraum | Abschnitt | Kategorie | Einheit | Wert | Bezug | Basis | Anteil
-No output contains a case key, TAN, episode or patient id: the plausibility checks are counted per LE (and period)
-in the section PROBLEMS_SECTION, no case list is written. Sites clarify their individual cases in their own systems.
+By default no output contains a case key, TAN, episode or patient id: the plausibility checks are counted per LE
+(and period) in the section PROBLEMS_SECTION, no case list is written. Sites clarify their individual cases in their
+own systems. Only with --export-case-ids-with-issues (off by default, a deliberate opt-in):
+  <output>_faelle_mit_auffaelligkeiten_<LE>.csv  per LE its cases with issues: Prüfung (the categories of
+                              PROBLEMS_SECTION) | LE | Fall (case key) | Einreichung (tanC) | Detail; one file per LE
+                              and none of all LEs, each for that LE only, never passed on to anyone else. The JSON,
+                              CSVs and xlsx stay the same, without identifiers.
 No cell is suppressed: every count and statistic is exact, also below 5 (decision of the data holders, the
 oncology matrix is for the data nodes and the LE concerned, not for publication; the RD matrix is suppressed).
 The follow-up sections after the network's MTB follow-up SOP (FU_SECTIONS: category, due / current / overdue at
@@ -1584,20 +1589,21 @@ def cell_values(row):
 # Main
 # ---------------------------------------------------------------------------------------------
 
-def run(rows, failures, start, end, reference_date, min_medical_days=14, resolution=MONTH, cutoff=None):
+def run(rows, failures, start, end, reference_date, min_medical_days=14, resolution=MONTH, cutoff=None, issues=None):
     """
-    The matrix with its time series, from the submissions (SubmissionRow) and failures of the export
+    The matrix with its time series, from the submissions (SubmissionRow) and failures of the export; issues, a list:
+    receives the cases with issues ({le, problem, case, tan, detail}), never part of the result
     """
     rows, failures = list(rows), list(failures)    # read twice: an iterator would be empty the second time
     return run_passes(lambda label: iter(rows), lambda: failures, start, end, reference_date, min_medical_days,
-                      resolution, cutoff)
+                      resolution, cutoff, issues)
 
 
-def run_file(source, start, end, reference_date, min_medical_days=14, resolution=MONTH, cutoff=None):
+def run_file(source, start, end, reference_date, min_medical_days=14, resolution=MONTH, cutoff=None, issues=None):
     """run on an InputFile, read in two passes so that only the submissions of unfinished cases are in memory"""
     labels = {1: "Durchgang 1/2 (Übersicht)", 2: "Durchgang 2/2 (Auswertung)"}
     return run_passes(lambda n: source.rows(labels[n]), lambda: source.failures, start, end, reference_date,
-                      min_medical_days, resolution, cutoff)
+                      min_medical_days, resolution, cutoff, issues)
 
 
 CASE_ROW, TEST_ROW, UNREADABLE_ROW = "case", "test", "unreadable"
@@ -1616,7 +1622,7 @@ def row_kind(row):
 
 
 def run_passes(read_rows, read_failures, start, end, reference_date, min_medical_days=14, resolution=MONTH,
-               cutoff=None):
+               cutoff=None, issues=None):
     """
     run, with the submissions read twice (read_rows(1), read_rows(2) give them in the same order), the failures
     after the first time (read_failures()). The first pass counts the submissions of each case and keeps the
@@ -1846,6 +1852,8 @@ def run_passes(read_rows, read_failures, start, end, reference_date, min_medical
                      "aus noScopeJustification, die das DIP-Mapping nicht befüllt.")
     if unreadable_rows:
         notes.append(f"{len(unreadable_rows)} Einreichungen ohne lesbare metaData.submission (Plausibilitätsprüfung 'Fall nicht auswertbar').")
+    if issues is not None:
+        issues.extend({k: v for k, v in p.items() if k != "period"} for p in problems)
 
     return {
         "title": f"AUSWERTUNG MTB {period}",
@@ -1903,18 +1911,58 @@ def write_series_csv(path, result, delimiter=";"):
                                      fmt(v["percent"], delimiter)])
 
 
-def write_outputs(output, result, delimiter=";", xlsx=False):
-    """The JSON, the CSVs and the workbook (xlsx) of a result, as main writes them. Returns the paths"""
+CASE_FILE = "_faelle_mit_auffaelligkeiten_"
+CASE_FILE_NOTICE = ("--export-case-ids-with-issues: case identifiers in {}; each file holds the cases of its LE only, "
+                    "for that LE alone: do not pass it on to anyone else")
+
+
+def case_file_paths(output, les):
+    """{LE: <output>_faelle_mit_auffaelligkeiten_<LE>.csv}, the LE with characters other than letters, digits, . _ -
+    as _; refuses two LEs with the same file (also differing only in case, as on macOS and Windows): one would get the
+    other's cases"""
+    paths = {le: f"{output}{CASE_FILE}{re.sub(r'[^A-Za-z0-9._-]', '_', str(le))}.csv" for le in les}
+    seen = {}
+    for le, path in paths.items():
+        other = seen.setdefault(path.lower(), le)
+        if other != le:
+            raise SystemExit(f"LEs {other!r} and {le!r} would write the same file {path}; rename one (site of the export)")
+    return paths
+
+
+def write_case_files(paths, issues, labels, delimiter=";"):
+    """The cases with issues, each LE's in its own file (paths: case_file_paths), with the identifiers to find them"""
+    issues = sorted(issues, key=lambda p: (PROBLEMS.index(p["problem"]), str(p["case"]), str(p["tan"])))
+    for le, path in paths.items():
+        with open(path, "w", encoding="utf-8-sig", newline="") as f:
+            writer = csv.writer(f, delimiter=delimiter)
+            writer.writerow(["Prüfung", "LE", "Fall", "Einreichung (tanC)", "Detail"])
+            for p in issues:
+                if p["le"] == le:
+                    writer.writerow([p["problem"], labels.get(le, le), p["case"], p["tan"] or "", p["detail"]])
+
+
+def write_outputs(output, result, delimiter=";", xlsx=False, issues=None):
+    """The JSON, the CSVs and the workbook (xlsx) of a result, as main writes them, and with issues (the cases with
+    issues of run, --export-case-ids-with-issues) the case files per LE. Returns the paths"""
+    cases = None if issues is None else case_file_paths(
+        output, list(dict.fromkeys(result["entities"][1:] + [p["le"] for p in issues])))
     with open(f"{output}.json", "w", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False, indent=1)
     write_csv(f"{output}.csv", result, delimiter)
     write_series_csv(f"{output}_zeitreihe.csv", result, delimiter)
     if xlsx:
         result_xlsx.write_result(f"{output}.xlsx", result)
-    return [f"{output}.json", f"{output}.csv", f"{output}_zeitreihe.csv"] + [f"{output}.xlsx"] * xlsx
+    if cases is not None:
+        write_case_files(cases, issues, result["labels"], delimiter)
+    return ([f"{output}.json", f"{output}.csv", f"{output}_zeitreihe.csv"] + [f"{output}.xlsx"] * xlsx
+            + list((cases or {}).values()))
 
 
-IGNORED_RUECKFRAGEN = "--rueckfragen-per-le has no effect any more: no case lists (Rückfragen) are written"
+IGNORED_RUECKFRAGEN = ("--rueckfragen-per-le has no effect any more: no case lists (Rückfragen) are written; use "
+                       "--export-case-ids-with-issues if case lists are really needed")
+EXPORT_HELP = ("also write the cases with issues (plausibility checks) with their case identifiers, one file per LE "
+               "{}_faelle_mit_auffaelligkeiten_<LE>.csv and none of all LEs, each for that LE only; off by default, never "
+               "in the JSON, CSVs or xlsx")
 
 
 def main(argv=None):
@@ -1935,6 +1983,7 @@ def main(argv=None):
     parser.add_argument("--xlsx", action="store_true",
                         help="also write <output>.xlsx (matrix as counts, bases and shares, data quality, notes), without "
                              "a template")
+    parser.add_argument("--export-case-ids-with-issues", action="store_true", help=EXPORT_HELP.format("<output>"))
     parser.add_argument("--rueckfragen-per-le", action="store_true", help=argparse.SUPPRESS)    # earlier option, ignored
     args = parser.parse_args(argv)
     if args.rueckfragen_per_le:
@@ -1945,14 +1994,17 @@ def main(argv=None):
     if args.cutoff and args.reference_date > args.cutoff:
         parser.error("--reference-date must not be after --cutoff")
 
+    issues = [] if args.export_case_ids_with_issues else None
     result = run_file(InputFile(args.input, progress=True), args.start, args.end, args.reference_date,
-                      args.min_medical_days, args.resolution, args.cutoff)
+                      args.min_medical_days, args.resolution, args.cutoff, issues)
 
-    written = write_outputs(args.output, result, args.delimiter, args.xlsx)
+    written = write_outputs(args.output, result, args.delimiter, args.xlsx, issues)
 
     for note in result["notes"]:
         print(note, file=sys.stderr)
-    print("Written: " + ", ".join(written), file=sys.stderr)
+    print("Written: " + ", ".join(p for p in written if CASE_FILE not in p), file=sys.stderr)
+    if issues is not None:
+        print(CASE_FILE_NOTICE.format(", ".join(p for p in written if CASE_FILE in p)), file=sys.stderr)
 
 
 if __name__ == "__main__":

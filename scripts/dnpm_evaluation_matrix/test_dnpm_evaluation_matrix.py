@@ -1259,6 +1259,18 @@ class DataQualityTests(unittest.TestCase):
         self.assertEqual(quality(result, 57, dq.MISSING), (1, 2, 50.0))
         self.assertIn("nicht auswertbar zurückfragt", result["data_quality"]["notes"][-1])
 
+    def test_the_lines_say_what_they_are(self):
+        section = run(self.rows())["data_quality"]
+        self.assertEqual(section["format"], dq.FORMAT)
+        by_item = {(r["query_id"], r["item"]): r for r in section["rows"]}
+        grading = "57.enum.case.diagnosisOd.grading"
+        self.assertEqual((by_item[(grading, "2")]["in_schema"], by_item[(grading, "2")]["fields"]), (True, ["case.diagnosisOd.grading"]))
+        missing = by_item[("62.enum.case.diagnosisOd.diagnosticAssessment", dq.MISSING)]
+        self.assertEqual((missing["special"], missing["in_schema"]), ("missing", None))
+        self.assertEqual(by_item[("72.distribution.molecular.smallVariants[]", "Maximum")]["stat"], "max")
+        # the metadata queries have the ids they have in an RD result
+        self.assertIn(("10.enum.metaData.submission.diseaseType", "hereditary"), by_item)
+
     def test_only_oncology_submissions(self):
         rare = datenkranz("t9", disease="rare")
         result = run(self.rows() + [row("z", rare)])

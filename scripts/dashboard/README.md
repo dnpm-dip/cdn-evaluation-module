@@ -16,7 +16,11 @@ python3 build_dashboard.py --mode onko onko-matrix.json --output Onko-Dashboard.
 python3 build_dashboard.py --mode datenkranz export-datenkranz_2026-11-01.json --output Datenkranz-Dashboard.html
 ```
 
-Without `--mode` the kind is detected (matrix or submissions; RD or oncology from the section names).
+Without `--mode` the kind is detected (matrix or submissions; RD or oncology from the section names). Each source is
+checked on its own: an RD and an oncology result on one page, or a `--mode` against the kind of a source, are refused.
+A matrix or time series is read only as the scripts write it: the entities declared (no LE named like `Gesamt`),
+labels and notes as texts, cells with a number, null or `<N` as value and base and a number or null as share; anything
+else is refused. Two LEs whose page addresses (`#le/…`) would be the same are refused.
 
 ## Sources, periods and data states
 
@@ -38,7 +42,9 @@ python3 build_dashboard.py \
 
 `--time-series` (repeatable) takes the output of `rd_time_series.py` (JSON or CSV), a matrix JSON with
 `time_series`, or the `*_zeitreihe.csv` of `dnpm_evaluation_matrix.py`. The page shows, per block, the source given
-last; blocks are the partitions found in the data (categories that add up to their base) and the case count.
+last; blocks are the partitions found in the data (categories that add up to their base, in the sections declared
+mutually exclusive in `DOMAINS`, "exclusive") and the case count. The same holds for the stacked distributions: rows
+that only happen to add up to their base (two consent rows) are shown each on its own.
 
 ## What the page shows
 
@@ -139,10 +145,12 @@ builder writes them into the markup and the leading comment.
   the diagnosis codes). In mode `rd` the matrix decides (`rd_evaluation_matrix.py --suppress-scope codes`, the
   default: Orphacode and the disease groups; the diagnosis status and every other row exact); the page takes its
   cells as they are. Since 27.11.2026 the matrix suppresses only counts of 1 to 4 of an LE (no complementary
-  suppression, `"suppressed": {"complementary": 0}`), so the page shows the bounds 1–4; older files with
+  suppression, `"suppressed": {"complementary": 0}`), so the page shows the bounds 1–4 (at most the base); older files with
   complementary suppression ("<5" also 0 or 5 and more) are shown as "unterdrückt" without bounds. The page never
   shows a suppressed cell as 0 and never computes a value back. Changes are "n. b." (not computable) as soon as one side is suppressed.
-  In the month charts, a month that would follow from the whole period minus the others is hidden too.
+  A suppressed base is kept as `nenner_text` (`<5`), apart from a missing one. Only for older files with complementary
+  suppression, a month that would follow from the whole period minus the others is hidden too in the month charts;
+  files of primary suppression show their cells as they are.
 - By default (`--min-cell 0`, decision of 02.12.2026) mode `datenkranz` suppresses nothing. With `--min-cell N`, N ≥ 2,
   it suppresses the use case RD (and submissions without a known use case) like the RD matrix, only
   in the rows of the diagnosis codes: the values of `…diagnoses[].code` (`DIAGNOSIS_CODE_PATH`; not their fill

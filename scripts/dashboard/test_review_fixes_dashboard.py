@@ -10,7 +10,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import build_dashboard as bd  # noqa: E402
-from test_build_dashboard import Base, matrix, quality, submissions  # noqa: E402
+from test_build_dashboard import Base, matrix, onko_matrix, page_values, quality, submissions  # noqa: E402
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "dnpm_evaluation_matrix"))
 import make_synthetic  # noqa: E402
@@ -88,6 +88,89 @@ class CountingTests(Base):
             s["site"] = "Gesamt" if s["site"] == "LE-B" else s["site"]
         with self.assertRaises(SystemExit):
             self.build("--mode", "datenkranz", self.write("export.json", subs))
+
+
+class DashboardTests(Base):
+
+    def test_a_matrix_has_numbers_and_declared_columns_only(self):
+        for spoil in (lambda d: d["rows"][0]["values"].update({"P-0042": {"value": 1, "base": None, "percent": None}}),
+                      lambda d: d["rows"][0]["values"]["LE-A"].update(value="TAN-0042"),
+                      lambda d: d["rows"][1]["values"]["LE-A"].update(base="TAN-0042"),
+                      lambda d: d["rows"][1]["values"]["LE-A"].update(percent="x"),
+                      lambda d: d.update(notes=[{"case": "TAN-0042"}]),
+                      lambda d: d.update(entities=["Gesamt", "LE-A", "gesamt"])):
+            d = matrix()
+            spoil(d)
+            with self.assertRaises(SystemExit):
+                self.build("--mode", "rd", self.write("rd.json", d))
+        series = self.dir / "ts.csv"
+        series.write_text("LE;Zeitraum;Block;Kennzahl;Wert\nLE-A;2026-01;Fälle;Fallzahl gesamt;TAN-0042\n", encoding="utf-8")
+        with self.assertRaises(SystemExit):
+            self.build("--mode", "rd", self.write("rd.json", matrix()), "--time-series", series)
+
+    def test_each_source_is_checked_for_its_own_kind(self):
+        onko = onko_matrix() | {"period": "01.01.2026 - 31.01.2026"}
+        onko["rows"][1]["values"]["LE-B"] = {"value": "<5", "base": 3, "percent": None}
+        with self.assertRaises(SystemExit):        # detected as rd from the first source: the oncology "<5" slipped through
+            self.build(self.write("rd.json", matrix()), self.write("onko.json", onko))
+        with self.assertRaises(SystemExit):
+            self.build("--mode", "rd", self.write("onko.json", onko_matrix()))
+
+    def test_no_extra_masking_without_complementary_suppression(self):
+        html, _ = self.build("--mode", "rd", self.write("rd.json", matrix(complementary=0)))
+        self.assertFalse(page_values(html)["unterdrueckung"]["ergaenzend"])
+        html, _ = self.build("--mode", "rd", self.write("rd.json", matrix(complementary=3)))
+        self.assertTrue(page_values(html)["unterdrueckung"]["ergaenzend"])
+        self.assertIn("unt && UNT && UNT.ergaenzend ? mrMaske(", bd.TEMPLATE.read_text(encoding="utf-8"))
+
+    def test_bounds_of_primary_suppression_and_the_marker_of_a_base(self):
+        d = matrix(complementary=0)
+        d["rows"][1]["values"]["LE-B"] = {"value": "<5", "base": 2, "percent": None}
+        d["rows"][2]["values"]["LE-B"] = {"value": 0, "base": "<5", "percent": None}
+        _, db = self.build("--mode", "rd", self.write("rd.json", d))
+        cells = db.execute("SELECT k.kategorie, w.wert_min, w.wert_max, w.nenner, w.nenner_text FROM wert_stand w JOIN kennzahl k USING (zeile) "
+                           "WHERE w.le = 'LE-B' AND k.abschnitt LIKE 'Diagnosestatus%' ORDER BY k.zeile").fetchall()
+        self.assertEqual(cells, [("Diagnose", 1, 2, 2, None), ("Unklar", 0, 0, None, "<5")])
+
+    def test_two_les_never_share_an_address(self):
+        d = matrix()
+        for r in d["rows"]:
+            r["values"]["LE A"] = r["values"].pop("LE-B")
+        d["entities"], d["labels"] = ["Gesamt", "LE-A", "LE A"], {"Gesamt": "Gesamt", "LE-A": "LE-A", "LE A": "LE A"}
+        with self.assertRaises(SystemExit):
+            self.build("--mode", "rd", self.write("rd.json", d))
+
+    def test_only_exclusive_categories_are_stacked(self):
+        d = matrix()
+        v = lambda value, base: {"value": value, "base": base, "percent": round(100 * value / base, 1)}
+        for item, a, b in (("Broad Consent gültig zum Datum der letzten Einreichung", 1, 0), ("Broad Consent gültig zum Stichtag", 0, 1)):
+            d["rows"].append({"key": f"Einwilligung | {item}", "section": "Einwilligung", "item": item, "unit": "Anzahl", "base_label": "Fälle",
+                              "values": {"Gesamt": v(a + b, 2), "LE-A": v(a, 1), "LE-B": v(b, 1)}})
+        _, db = self.build("--mode", "rd", self.write("rd.json", d))
+        self.assertEqual({a for (a,) in db.execute("SELECT art FROM facette WHERE abschnitt = 'Einwilligung'")}, {"binaer"})
+        self.assertEqual({a for (a,) in db.execute("SELECT art FROM facette WHERE abschnitt LIKE 'Diagnosestatus%'")}, {"teilung"})
+
+    def test_the_n_of_a_duration_is_its_support(self):
+        template = bd.TEMPLATE.read_text(encoding="utf-8")
+        self.assertIn("zS = zeile(/^davon GFK2 am Tag der GFK1/)", template)
+        self.assertIn('h("small", null, " · n = " + zahlText(nVon(e)))', template)
+
+    def test_datenkranz_mode_dates_and_orders_as_the_matrices(self):
+        subs = submissions(n_a=1, n_b=0)[:1]
+        first = subs[0]
+        first["content"]["metaData"]["submission"]["date"] = "2026-03-31"
+        first["submittedAt"] = "2026-04-01T00:30:00+02:00"      # received in April (local time), dated March
+        first["content"]["case"]["diagnosisRd"]["libraryType"] = "wgs"
+        correction = json.loads(json.dumps(first))
+        correction["content"]["metaData"]["submission"].update(type="correction", date="2026-04-01")
+        correction["content"]["case"]["diagnosisRd"]["libraryType"] = "panel"
+        correction["submittedAt"] = "2026-03-31T23:00:00Z"      # one hour after the initial (22:30Z): the later state
+        _, db = self.build("--mode", "datenkranz", self.write("export.json", subs + [correction]))
+        months = db.execute("SELECT z.periode FROM zeitreihe_alle_le z WHERE z.kennzahl LIKE 'Fallzahl%' AND z.wert > 0 AND z.periode <> 'gesamt'").fetchall()
+        self.assertEqual(months, [("2026-03",)])
+        kats = {k for (k,) in db.execute("SELECT k.kategorie FROM wert_stand_alle_le w JOIN kennzahl k USING (zeile) WHERE w.wert > 0")}
+        self.assertIn("case.diagnosisRd.libraryType: panel", kats)
+        self.assertNotIn("case.diagnosisRd.libraryType: wgs", kats)
 
 
 class DecisionTests(Base):

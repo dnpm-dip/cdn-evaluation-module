@@ -53,6 +53,7 @@ import re
 import sqlite3
 import sys
 import tempfile
+import unicodedata
 import urllib.request
 from collections import defaultdict
 from pathlib import Path
@@ -137,6 +138,10 @@ DOMAINS = {
         ],
         "gfk": [(r"^Bearbeitungsdauer medizinisch", r"^Dauer berechenbar"), (r"^Bearbeitungsdauer medizinisch", r"unmögliches Datum")],
         "suppressed": True,
+        # sections whose categories are mutually exclusive: only these are stacked distributions (rows that merely add up to
+        # their base, such as two consent rows, are shown each on its own)
+        "exclusive": r"^(Geschlecht|Alter bei Einschluss|Versicherung|Sequenzierung \(libraryType\)|WGS-Seq\. Art|Diagnosestatus|"
+                     r"Diagnoserate|Broad Consent nicht übermittelt|Erkrankungsgruppen)",
     },
     "onko": {
         "title": "Onko-Auswertematrix", "text": "Onkologie, Modellvorhaben Genomsequenzierung", "nav": "Kennzahlen",
@@ -150,6 +155,8 @@ DOMAINS = {
             ("followup", r"^Fälle$", r"^Fälle mit mindestens einer Folgemeldung", "mit Folgemeldung"),
         ],
         "gfk": [], "suppressed": False,
+        "exclusive": r"^(Geschlecht|Alter bei Einschluss|Versicherung|Sequenzierung \(libraryType|Tumorentität|Sequenzierung nach Tumorentität|"
+                     r"Broad Consent \(Stand|Tumorstadium|ECOG bei Einschluss$|Grading|Vortherapien \(priorProcedures\))",
     },
     "datenkranz": {
         "title": "Datenkranz", "text": "Einreichungen und Füllgrad je Leistungserbringer", "nav": "Felder",
@@ -163,9 +170,10 @@ DOMAINS = {
             ("plan", r"^plan$", r"^plan\.[^:]*$", "Versorgungsplan (erstes Feld)"),
         ],
         "gfk": [], "suppressed": None,
+        "exclusive": "datenkranz",      # the submission types, and the values of a field outside a list (exclusive_row)
     },
     "allgemein": {"title": "Auswertematrix", "text": "Aggregate je Leistungserbringer", "nav": "Kennzahlen",
-                  "script": "evaluation script", "detect": None, "kern": [], "gfk": [], "suppressed": True},
+                  "script": "evaluation script", "detect": None, "kern": [], "gfk": [], "suppressed": True, "exclusive": None},
 }
 CASES_ROW = (r"^Fälle$", r"^Fallzahl")                     # case count; else the first count without base
 SYNTHETIC = re.compile(r"(^|[\s(])(LE-[A-Z]{1,2}\b|SYN-)")   # LE-A … (generators of the scripts' tests), SYN-… (make_synthetic.py)
@@ -231,20 +239,57 @@ def no_complementary(d):
 
 
 def cell(v, unit, bounds_allowed, min_cell):
-    """JSON cell -> (wert_text, wert, unterdrueckt, wert_min, wert_max, anteil, anteil_min, anteil_max, nenner)"""
-    v = v or {}
+    """JSON cell -> (wert_text, wert, unterdrueckt, wert_min, wert_max, anteil, anteil_min, anteil_max, nenner, nenner_text);
+    nenner_text: a suppressed base ("<5"), kept apart from a missing one (nenner NULL). Refuses anything but a number, null or
+    "<N" as value or base and a number or null as share: no text of a file reaches the page as a value"""
+    v = v if isinstance(v, dict) else {} if v is None else None
+    if v is None:
+        raise SystemExit(f"a cell is no object: {v!r}")
     value, base, percent = v.get("value"), v.get("base"), v.get("percent")
-    denom = number(base)
+    for x in (value, base):
+        if x is not None and number(x) is None and not (isinstance(x, str) and SUPPRESSED_CELL.fullmatch(x)):
+            raise SystemExit(f"value and base of a cell must be a number, null or \"<N\"; found {x!r}")
+    if percent is not None and number(percent) is None:
+        raise SystemExit(f"the share of a cell must be a number or null; found {percent!r}")
+    denom, base_text = number(base), base if isinstance(base, str) else None
     if isinstance(value, str):        # "<5": no bounds, unless the file has no complementary suppression
         lo = hi = plo = phi = None
         if bounds_allowed and unit == "Anzahl" and min_cell > 1:
-            lo = 0 if denom is not None and denom < min_cell else 1
+            lo = 1                    # primary only: a suppressed count is 1 to min_cell - 1, never 0
             hi = min(min_cell - 1, int(denom)) if denom is not None else min_cell - 1
             if denom:
                 plo, phi = round(100 * lo / denom, 1), round(100 * hi / denom, 1)
-        return value, None, 1, lo, hi, None, plo, phi, denom
+        return value, None, 1, lo, hi, None, plo, phi, denom, base_text
     w, p = number(value), number(percent)
-    return ("" if w is None else str(w)), w, 0, w, w, p, p, p, denom
+    return ("" if w is None else str(w)), w, 0, w, w, p, p, p, denom, base_text
+
+
+SUPPRESSED_CELL = re.compile(r"<\d+")      # "<5": a count or base of 1 to 4, in the lines by diagnosis code of an RD result
+
+
+def validate_matrix(d, path):
+    """A result of the matrix scripts as the dashboard reads it: distinct entity names (the total first, no LE named like
+    it), labels and notes as texts, rows with the cells of declared entities only (the cells themselves: cell)"""
+    bad = lambda what: SystemExit(f"{path}: {what} (not an output of rd_evaluation_matrix.py or dnpm_evaluation_matrix.py)")
+    entities = d["entities"]
+    if not (isinstance(entities, list) and entities and all(isinstance(e, str) for e in entities) and len(set(entities)) == len(entities)):
+        raise bad("entities must be distinct texts")
+    if TOTAL in entities[1:] or any(e.casefold() == TOTAL.casefold() for e in entities if e != TOTAL):
+        raise bad(f"an LE named like the total ({TOTAL})")
+    if not isinstance(d["labels"], dict) or not all(isinstance(x, str) for x in d["labels"].values()):
+        raise bad("labels must be texts")
+    if not isinstance(d.get("notes", []), list) or not all(isinstance(n, str) for n in d.get("notes", [])):
+        raise bad("notes must be a list of texts")
+    if not isinstance(d["rows"], list):
+        raise bad("rows must be a list")
+    series = (d.get("time_series") or {}).get("rows") or []
+    for n, r in enumerate(d["rows"] + series, 1):
+        if not (isinstance(r, dict) and all(isinstance(r.get(k), str) for k in ("section", "item", "unit"))
+                and (r.get("base_label") is None or isinstance(r.get("base_label"), str)) and isinstance(r.get("values"), dict)):
+            raise bad(f"row {n} must have the texts section, item, unit and the object values")
+        other = set(r["values"]) - set(entities)
+        if other:
+            raise bad(f"row {n}: cells of {len(other)} columns that aren't among its entities")
 
 
 def n_suppressed(cells):
@@ -257,10 +302,18 @@ def stem(item):
     return item.split(": ")[0] if ": " in item else item.split(" ")[0]
 
 
-def facets(rows, nr):
-    """Distributions per section, from the Gesamt column: consecutive count rows with the same base that split the base
-    exactly form a partition (one stacked bar), zero rows that fit are added; every other count row with a base is
-    binary (share and rest)."""
+def exclusive_row(domain, r):
+    """A row of a section whose categories are declared mutually exclusive (DOMAINS "exclusive")"""
+    pattern = DOMAINS[domain].get("exclusive")
+    if pattern == "datenkranz":
+        return r["section"] == "Einreichungen" or (": " in r["item"] and "[]" not in r["item"].split(": ")[0])
+    return bool(pattern) and re.search(pattern, r["section"]) is not None
+
+
+def facets(rows, nr, domain="allgemein"):
+    """Distributions per section, from the Gesamt column: in a section whose categories are mutually exclusive
+    (exclusive_row), consecutive count rows with the same base that split the base exactly form a partition (one stacked
+    bar), zero rows that fit are added; every other count row with a base is binary (share and rest)."""
     out, per = [], {}
     for r in rows:
         per.setdefault(r["section"], []).append(r)
@@ -268,7 +321,7 @@ def facets(rows, nr):
         if section.startswith(CHECK_SECTIONS):
             continue
         cand = [r for r in rs if r["unit"] == "Anzahl" and r["base_label"] and "Mehrfachnennung" not in r["item"] + section
-                and not section.startswith("Füllgrad")]
+                and not section.startswith("Füllgrad") and exclusive_row(domain, r)]
         g = lambda r: r["values"].get(TOTAL) or {}
         parts, run = [], []
         for r in cand:
@@ -385,13 +438,13 @@ def read_time_series(path, labels_back, main_values):
     raise SystemExit(f"{path}: no time series (neither time_series nor rows with period)")
 
 
-def series_blocks(series, cases_item):
+def series_blocks(series, cases_item, domain="allgemein"):
     """Stackable blocks: partitions (detected like the distributions) and the case count"""
     rows = [{"key": f"{b}|{i}", "section": b, "item": i, "unit": u, "base_label": bl, "values": {TOTAL: c.get((TOTAL, "gesamt")) or {}}}
             for b, i, u, bl, c in series]
     nr = {r["key"]: n for n, r in enumerate(rows)}
     per = {}
-    for f in facets(rows, nr):
+    for f in facets(rows, nr, domain):
         if f[3] == "teilung":
             per.setdefault(f[0], []).append(f)
     blocks, names = [], set()
@@ -472,7 +525,11 @@ def load_submissions(path):
             raise SystemExit(f"{path}: LE {le!r}: the name of the column of all LEs is reserved")
         uc = use_case or USE_CASE.get(meta.get("diseaseType"), "unbekannt")
         key = json.dumps([le] + key)        # the resolved LE belongs to the episode, also without site
-        out.append({"key": key, "le": le, "uc": uc, "at": str(at or meta.get("date") or ""), "type": meta.get("type") or "unbekannt", "content": content})
+        # dated and ordered as the matrix scripts do: the date of a submission is metaData.submission.date (else that of
+        # submittedAt), the order that of submittedAt parsed to UTC (else the submission's date)
+        day = dq.parse_date(meta.get("date")) or dq.parse_date(str(at or ""))
+        out.append({"key": key, "le": le, "uc": uc, "at": day.isoformat() if day else "", "order": dq.submitted_order(at, content),
+                    "type": meta.get("type") or "unbekannt", "content": content})
     return out, failed
 
 
@@ -586,11 +643,14 @@ def datenkranz_results(subs, failed, min_cell, use_cases):
         no_initial = row("Fälle", "Episoden ohne Erstmeldung (nicht in den Fällen)")
         cases = []        # (le, month of the initial submission, {path: values}) of the latest non-test submission
         for key, ss in per_case.items():
-            ss.sort(key=lambda s: s["at"])
+            ss.sort(key=lambda s: s["order"])
             initial = [s for s in ss if s["type"] == "initial"]
             if not initial:
-                cnt.add(no_initial, ss[-1]["le"], ss[-1]["at"][:7])
+                cnt.add(no_initial, ss[0]["le"], ss[0]["at"][:7])      # by its first submission, as the matrices
                 continue
+            # the case's month: RD the initial submission received first, oncology the earliest one (as the matrices)
+            if ss[-1]["uc"] in ONCOLOGY_USE_CASES:
+                initial = sorted(initial, key=lambda s: (s["at"] or "9999", s["order"]))
             fields = defaultdict(set)
             for p, v in walk(ss[-1]["content"]):
                 if p in kind:
@@ -716,11 +776,11 @@ CREATE TABLE kennzahl_stand (datenstand TEXT NOT NULL, zeile INTEGER NOT NULL, m
   PRIMARY KEY (datenstand, zeile)) WITHOUT ROWID;
 CREATE TABLE wert_stand (datenstand TEXT NOT NULL, zeitraum TEXT NOT NULL COLLATE NOCASE, le TEXT NOT NULL COLLATE NOCASE, zeile INTEGER NOT NULL,
   wert_text TEXT NOT NULL, wert NUMERIC, unterdrueckt INTEGER NOT NULL, wert_min NUMERIC, wert_max NUMERIC, anteil_prozent REAL,
-  anteil_prozent_min REAL, anteil_prozent_max REAL, nenner NUMERIC, spalte TEXT, PRIMARY KEY (datenstand, zeitraum, le, zeile),
+  anteil_prozent_min REAL, anteil_prozent_max REAL, nenner NUMERIC, spalte TEXT, nenner_text TEXT, PRIMARY KEY (datenstand, zeitraum, le, zeile),
   CHECK (unterdrueckt = 0 OR wert IS NULL)) WITHOUT ROWID;
 CREATE TABLE wert_stand_alle_le (datenstand TEXT NOT NULL, zeitraum TEXT NOT NULL COLLATE NOCASE, zeile INTEGER NOT NULL, wert_text TEXT NOT NULL,
   wert NUMERIC, unterdrueckt INTEGER NOT NULL, wert_min NUMERIC, wert_max NUMERIC, anteil_prozent REAL, anteil_prozent_min REAL,
-  anteil_prozent_max REAL, nenner NUMERIC, spalte TEXT, PRIMARY KEY (datenstand, zeitraum, zeile), CHECK (unterdrueckt = 0 OR wert IS NULL)) WITHOUT ROWID;
+  anteil_prozent_max REAL, nenner NUMERIC, spalte TEXT, nenner_text TEXT, PRIMARY KEY (datenstand, zeitraum, zeile), CHECK (unterdrueckt = 0 OR wert IS NULL)) WITHOUT ROWID;
 CREATE TABLE zeitreihe (lauf TEXT NOT NULL, geladen_am TEXT NOT NULL, le TEXT NOT NULL COLLATE NOCASE, periode TEXT NOT NULL, aufloesung TEXT NOT NULL,
   block TEXT NOT NULL, kennzahl TEXT NOT NULL, wert_text TEXT NOT NULL, wert NUMERIC, unterdrueckt INTEGER NOT NULL, wert_min NUMERIC, wert_max NUMERIC,
   bezug TEXT, nenner_text TEXT, nenner NUMERIC, anteil_prozent REAL, median REAL, q1 REAL, q3 REAL, n_text TEXT, n NUMERIC,
@@ -771,6 +831,12 @@ JOIN kennzahl k ON k.zeile = n.zeile
 LEFT JOIN {old} a ON a.datenstand = v.vorher AND a.zeitraum = n.zeitraum AND a.zeile = n.zeile{le_join}"""
 
 
+def route(le):
+    """The page's address of an LE, as slug() of template.html: accents dropped, lower case, other characters as "-" """
+    text = "".join(c for c in unicodedata.normalize("NFD", str(le)) if not "\u0300" <= c <= "\u036f").lower()
+    return re.sub(r"[^a-z0-9]+", "-", text).strip("-")
+
+
 def find(rows, sa, sk):
     return next((r for r in rows if re.search(sa, r["section"]) and re.search(sk, r["item"])), None)
 
@@ -780,7 +846,6 @@ def period_dates(period):
     return (iso(found[0]), iso(found[-1])) if found else (None, None)
 
 
-SUPPRESSED_CELL = re.compile(r"<\d+")      # "<5": a count or base of 1 to 4, in the lines by diagnosis code of an RD result
 
 
 def quality_section(d, path):
@@ -960,7 +1025,7 @@ def build_database(runs, series_sources, domain, synthetic, extra_files=()):
             db.execute("INSERT INTO kennzahl VALUES (?,?,?,?,?,NULL,NULL,NULL,NULL,?,?,NULL,?,?,0,?,?,?)", (
                 i, r["key"], section, section, item, unit, r["base_label"], part_of,
                 int("Mehrfachnennung" in item or "Mehrfachnennung" in section), meaning, f"JSON-Ausgabe von {cfg['script']}", field[0] if field else None))
-        for section, n, name, art, kats in facets(main["d"]["rows"], nr):
+        for section, n, name, art, kats in facets(main["d"]["rows"], nr, domain):
             db.execute("INSERT INTO facette VALUES (?,?,?,?,?)", (section, n, name, art, json.dumps(kats, ensure_ascii=False)))
 
         order = list(dict.fromkeys(l["zr"] for l in runs))
@@ -982,6 +1047,11 @@ def build_database(runs, series_sources, domain, synthetic, extra_files=()):
         for l in runs:
             db.execute("INSERT INTO datenstand_zeitraum VALUES (?,?,?,?,?,?)", (l["ds"], l["zr"], *period_dates(l["d"]["period"]), l["d"].get("title"), l["path"].name))
             labels.update({e: l["d"]["labels"].get(e, e) for e in l["d"]["entities"] if e != TOTAL})
+        routes = {}
+        for le in labels:       # the page addresses an LE by route(le) (slug of template.html): two LEs must not share one
+            other = routes.setdefault(route(le), le)
+            if other != le:
+                raise SystemExit(f"LEs {other!r} and {le!r} have the same address on the page (#le/{route(le)}); rename one")
         for le, label in sorted(labels.items()):
             m = re.search(r"\(([^()]*)\)\s*$", label)
             db.execute("INSERT INTO le (kuerzel, ik, name, name_kurz, bezeichnung_matrix) VALUES (?,?,?,?,?)", (le, m.group(1) if m else None, label, label, label))
@@ -993,9 +1063,9 @@ def build_database(runs, series_sources, domain, synthetic, extra_files=()):
                 for ent, v in r["values"].items():
                     c = cell(v, r["unit"], l["bounds"], min_cell)
                     if ent == TOTAL:
-                        db.execute("INSERT INTO wert_stand_alle_le VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NULL)", (l["ds"], l["zr"], z) + c)
+                        db.execute("INSERT INTO wert_stand_alle_le VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)", (l["ds"], l["zr"], z) + c)
                     else:
-                        db.execute("INSERT INTO wert_stand VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)", (l["ds"], l["zr"], ent, z) + c)
+                        db.execute("INSERT INTO wert_stand VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,NULL,?)", (l["ds"], l["zr"], ent, z) + c)
 
         # data quality: each source keeps its own section (the page shows the one of the selected period and data state)
         queries = {}
@@ -1044,7 +1114,7 @@ FROM {src} w JOIN kennzahl k ON k.zeile = w.zeile""")
         for i, (run, res, date, periods, series) in enumerate(series_sources):
             at = f"{date or main['ds']}T00:00:{i:02d}"
             res_text = {"month": "monat", "quarter": "quartal"}.get(res, res or "periode")
-            for block, ss in series_blocks(series, (cases_r["section"], cases_r["item"])):
+            for block, ss in series_blocks(series, (cases_r["section"], cases_r["item"]), domain):
                 for b, item, unit, base_label, cells in ss:
                     for (le, per), v in cells.items():
                         if le != TOTAL and le not in labels:
@@ -1240,6 +1310,7 @@ def main(argv=None):
         for name, date, path, d in parsed:
             if not is_matrix(d):
                 raise SystemExit(f"{path}: keys rows/entities/labels/period missing (not an output of rd_evaluation_matrix.py or dnpm_evaluation_matrix.py)")
+            validate_matrix(d, path)
             for r in d["rows"]:
                 r.setdefault("key", f"{r['section']} | {r['item']}")
             ds, src = data_state(d, path, date)
@@ -1248,6 +1319,12 @@ def main(argv=None):
         hits = {k: sum(1 for s in sections if re.search(c["detect"], s)) for k, c in DOMAINS.items() if c["detect"]}
         mode = mode or (max(hits, key=hits.get) if max(hits.values()) > 0 else "allgemein")
         for l in runs:
+            # each source on its own: an RD and an oncology result together, or a --mode against the source, are refused (the
+            # suppression rules differ)
+            own = {k: sum(1 for s in {r["section"] for r in l["d"]["rows"]} if re.search(c["detect"], s)) for k, c in DOMAINS.items() if c["detect"]}
+            kind = max(own, key=own.get) if max(own.values()) > 0 else None
+            if kind and mode in own and kind != mode:
+                raise SystemExit(f"{l['path']}: a result of {DOMAINS[kind]['script']}, but the mode is {mode}; one mode per page")
             # RD: suppressed only if the file says so (min_cell 2 or more; older files without min_cell: as before); since
             # 02.12.2026 the RD matrix is exact by default (min_cell 0)
             min_cell = l["d"].get("min_cell")
@@ -1312,7 +1389,9 @@ def main(argv=None):
         "built": built.strftime("%d.%m.%Y %H:%M"), "sources": sources,
         "sourcesShort": ", ".join(files) if len(", ".join(files)) <= 80 else f"{files[0]} + {len(files) - 1} weitere",
         "notes": [str(n) for n in main_run["d"].get("notes") or []],
-        "unterdrueckung": {"aktiv": any(l["suppressed"] for l in runs), "laeufe": suppressed_series, "fuss": footer([l["suppressed"] for l in runs])},
+        "unterdrueckung": {"aktiv": any(l["suppressed"] for l in runs), "laeufe": suppressed_series, "fuss": footer([l["suppressed"] for l in runs]),
+                           # the page's extra masking of months only for files that may have complementary suppression (older ones)
+                           "ergaenzend": any(l["suppressed"] and not l["bounds"] for l in runs)},
     }
     title = args.title or cfg["title"]
     page = build_page(args.template, args.vendor, db, values, title, cfg["text"], cfg["nav"], download=not args.offline, quality=bool(info["quality"]))

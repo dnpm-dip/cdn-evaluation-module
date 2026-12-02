@@ -61,6 +61,32 @@ its history). Every detail view has the tabs **Stand** and **Verlauf**. Values l
 Everything domain specific is a pattern on section and item names in `DOMAINS`; names, sections, distributions and
 time series blocks come from the data. Unknown matrices get generic key figures.
 
+### Datenqualität (modes `rd` and `onko`)
+
+Results of `rd_evaluation_matrix.py` and `dnpm_evaluation_matrix.py` that carry the section `data_quality` (the
+queries of `../data_quality_mvh/data_quality_mvh.py`, see its docstring for what is counted) get a fourth navigation
+entry, **Datenqualität**:
+
+- **Abfragen**: the notes of the section, the LEs of the source, and every query of the sheet by section and content
+  with its sheet row, the Datenkranz paths it reads, the level (what is counted) and the base label, and a summary
+  over all LEs. A query opens its values for Gesamt and each LE: per value the share with count/base (values of the
+  schema, then values not in the schema, flagged "nicht im Schema", then `(fehlt)`); fill rates the same way, with the
+  second line per case for fields in lists; counts per unit as a table per LE with n, "mindestens 1", sum, mean,
+  median, quartiles, minimum, maximum; lines without numbers (period, not available) with their note.
+- **Füllgrad je LE**: the fill-rate lines × LE as a heat table (switch: the share of `(fehlt)` of the value
+  distributions instead), with CSV export.
+
+Numbers are those of the file (count, base, share; nothing is recomputed or rounded again). A cell with base 0 is
+"keine Daten", never 0 %. In an RD result the lines marked `by_diagnosis_code` can have `"<5"` as an LE's count or
+base: such a cell is shown hatched with the text of the file, without a share, and is never computed with; an
+oncology result with such a cell is refused. Any other non-numeric cell is refused as well.
+
+Each source (period and data state) keeps its own section; the switches "Zeitraum" and "Datenstand" select which one
+is shown. A source without the section (a result of an older version of the scripts) shows "nicht verfügbar" for
+that selection and links the sources that have it; if no source has it, the page has no such entry. Only the
+aggregates of the section are embedded (tables `dq_*` of the database); every text of it reaches the page as a text
+node.
+
 ## Privacy
 
 - Only aggregates per LE. `problems[]` of the matrices (case keys, TANs) is never read; the Rückfragen of the
@@ -118,7 +144,7 @@ The embedded copies keep their licence notes; the page footer names them.
 - `build_dashboard.py`: the builder (inputs, Datenkranz aggregation and RD suppression, SQLite database for the page,
   page assembly).
 - `template.html`: the page (HTML, CSS, JavaScript; sql.js reads the embedded database). Placeholders `{{TITEL}}`,
-  `{{TEXT}}`, `{{NAV_A}}`.
+  `{{TEXT}}`, `{{NAV_A}}`, `{{NAV_DQ}}` (the navigation entry "Datenqualität", empty without the section).
 - `test_build_dashboard.py`: synthetic data only, no network (fake third-party files):
   `python3 -m unittest discover -s scripts/dashboard`.
 

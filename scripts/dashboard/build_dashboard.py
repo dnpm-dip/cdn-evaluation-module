@@ -20,6 +20,13 @@ it: reference_date, cutoff, "Stichtag YYYY-MM-DD" in the notes, the end of a who
 (in mode datenkranz: the latest submission). Several sources of one period with different data states give the
 history view ("Verlauf").
 
+Results of rd_evaluation_matrix.py and dnpm_evaluation_matrix.py that carry the section "data_quality" (the queries
+of data_quality_mvh.py) get the view "Datenqualität": every query of the sheet with Gesamt and each LE, the fill
+rates of the LEs side by side. Each source (period, data state) shows its own section; results without it (older
+ones) have no such view. The cells are taken as they are: in an RD result the lines that depend on the diagnosis
+codes ("by_diagnosis_code") can have "<5" as an LE's count or base, shown as suppressed without a share and never
+computed with; an oncology result with such a cell is refused.
+
 Suppression applies to rare diseases (SE/RD) only: by decision of the data holders (26.11.2026) oncology data
 (mode onko, use case MTB in mode datenkranz) is not suppressed, every value is exact; an oncology matrix or time
 series with suppressed cells ("<5") is refused. RD: only the rows that tell which disease a case has are suppressed
@@ -685,6 +692,19 @@ CREATE TABLE notiz (id INTEGER PRIMARY KEY, titel TEXT, abschnitt TEXT, text TEX
 CREATE TABLE rueckfrage (nr INTEGER PRIMARY KEY, thema TEXT, prioritaet TEXT);
 CREATE TABLE rueckfrage_le (le TEXT, nr INTEGER, teil TEXT DEFAULT '', thema TEXT, prioritaet TEXT, quelle TEXT);
 CREATE TABLE beschreibung (objekt TEXT NOT NULL, spalte TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, PRIMARY KEY (objekt, spalte)) WITHOUT ROWID;
+CREATE TABLE dq_quelle (datenstand TEXT NOT NULL, zeitraum TEXT NOT NULL COLLATE NOCASE, blatt TEXT NOT NULL, hinweise TEXT NOT NULL,
+  PRIMARY KEY (datenstand, zeitraum)) WITHOUT ROWID;
+CREATE TABLE dq_le (datenstand TEXT NOT NULL, zeitraum TEXT NOT NULL COLLATE NOCASE, spalte INTEGER NOT NULL, le TEXT NOT NULL, bezeichnung TEXT NOT NULL,
+  PRIMARY KEY (datenstand, zeitraum, spalte)) WITHOUT ROWID;
+CREATE TABLE dq_abfrage (abfrage INTEGER PRIMARY KEY, blattzeile, bereich TEXT NOT NULL, inhalt TEXT NOT NULL, name TEXT NOT NULL, abfrage_text TEXT NOT NULL,
+  felder TEXT NOT NULL, art TEXT NOT NULL);
+CREATE TABLE dq_zeile (datenstand TEXT NOT NULL, zeitraum TEXT NOT NULL COLLATE NOCASE, nr INTEGER NOT NULL, abfrage INTEGER NOT NULL, schluessel TEXT NOT NULL,
+  ebene TEXT NOT NULL, bezug TEXT NOT NULL, auspraegung TEXT NOT NULL, einheit TEXT NOT NULL, im_schema INTEGER, nach_diagnosecode INTEGER NOT NULL,
+  hinweis TEXT NOT NULL, PRIMARY KEY (datenstand, zeitraum, nr)) WITHOUT ROWID;
+CREATE TABLE dq_wert (datenstand TEXT NOT NULL, zeitraum TEXT NOT NULL COLLATE NOCASE, nr INTEGER NOT NULL, spalte INTEGER NOT NULL, wert NUMERIC, nenner NUMERIC,
+  anteil_prozent REAL, wert_text TEXT, nenner_text TEXT, PRIMARY KEY (datenstand, zeitraum, nr, spalte),
+  CHECK ((wert_text IS NULL OR wert IS NULL) AND (nenner_text IS NULL OR nenner IS NULL)
+         AND ((wert_text IS NULL AND nenner_text IS NULL) OR anteil_prozent IS NULL))) WITHOUT ROWID;
 CREATE VIEW zeitraum_aktuell AS SELECT zeitraum, MAX(datenstand) AS datenstand FROM datenstand_zeitraum GROUP BY zeitraum;
 CREATE VIEW wert AS SELECT w.zeitraum, w.le, w.zeile, w.wert_text, w.wert, w.unterdrueckt, w.wert_min, w.wert_max, w.anteil_prozent, w.anteil_prozent_min,
   w.anteil_prozent_max, w.nenner, w.spalte, w.datenstand
@@ -717,8 +737,60 @@ def period_dates(period):
     return (iso(found[0]), iso(found[-1])) if found else (None, None)
 
 
+SUPPRESSED_CELL = re.compile(r"<\d+")      # "<5": a count or base of 1 to 4, in the lines by diagnosis code of an RD result
+
+
+def quality_section(d, path):
+    """The section data_quality of a result (data_quality_mvh.py: aggregates per LE); None without it (older results)"""
+    s = d.get("data_quality")
+    if s is None or s == {}:
+        return None
+    if not isinstance(s, dict) or not isinstance(s.get("rows"), list) or not isinstance(s.get("entities"), list):
+        raise SystemExit(f"{path}: data_quality without the lists rows and entities (not a section of data_quality_mvh.py)")
+    return s if s["rows"] else None
+
+
+def insert_quality(db, run, s, queries):
+    """
+    The section of one source (period, data state) as it is: count, base and share of the file, nothing recomputed.
+    dq_abfrage: a query of the sheet (sheet row, section, content, name, query, paths, kind), shared by the sources;
+    dq_zeile: the lines of this source; dq_wert: their cells per column of dq_le (column 0: Gesamt). Only these keys
+    of the section are read. A suppressed count or base ("<5", RD only) is kept as text (wert_text, nenner_text)
+    without a number and without a share.
+    """
+    where = (run["ds"], run["zr"])
+    text = lambda v: "" if v is None else str(v)
+    columns = list(dict.fromkeys([TOTAL] + [e for e in s["entities"] if isinstance(e, str)]
+                                 + [e for r in s["rows"] for e in (r.get("values") or {})]))
+    labels = s.get("labels") if isinstance(s.get("labels"), dict) else {}
+    db.execute("INSERT INTO dq_quelle VALUES (?,?,?,?)", where + (text(s.get("sheet")), json.dumps([text(n) for n in s.get("notes") or []], ensure_ascii=False)))
+    db.executemany("INSERT INTO dq_le VALUES (?,?,?,?,?)", [where + (i, e, text(labels.get(e, e))) for i, e in enumerate(columns)])
+    for nr, r in enumerate(s["rows"], 1):
+        row = r.get("sheet_row")
+        query = (row if number(row) is not None else text(row),) + tuple(text(r.get(k)) for k in ("section", "content", "name", "query", "fields", "kind"))
+        if query not in queries:
+            queries[query] = len(queries) + 1
+            db.execute("INSERT INTO dq_abfrage VALUES (?,?,?,?,?,?,?,?)", (queries[query],) + query)
+        known = r.get("in_schema")
+        db.execute("INSERT INTO dq_zeile VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", where + (
+            nr, queries[query], text(r.get("key")), text(r.get("level")), text(r.get("base_label")), text(r.get("item")), text(r.get("unit")),
+            int(known) if isinstance(known, bool) else None, int(r.get("by_diagnosis_code") is True), text(r.get("note"))))
+        for e, v in (r.get("values") or {}).items():
+            value, base, percent = ((v or {}).get(k) for k in ("value", "base", "percent"))
+            hidden = [x if isinstance(x, str) and SUPPRESSED_CELL.fullmatch(x) else None for x in (value, base)]
+            if any(hidden) and not run.get("suppressed", True):
+                raise SystemExit(f"{run['path']}: data_quality, line {r.get('key')!r}, {e}: suppressed cell, but oncology is not suppressed "
+                                 "(decision of the data holders, 26.11.2026)")
+            if any(x is not None and number(x) is None and not h for x, h in ((value, hidden[0]), (base, hidden[1]), (percent, None))):
+                raise SystemExit(f"{run['path']}: data_quality, line {r.get('key')!r}, {e}: value and base must be a number, null or \"<N\", "
+                                 f"percent a number or null; found {(value, base, percent)}")
+            db.execute("INSERT INTO dq_wert VALUES (?,?,?,?,?,?,?,?,?)", where + (
+                nr, columns.index(e), None if hidden[0] else value, None if hidden[1] else base, None if any(hidden) else percent, *hidden))
+
+
 def build_database(runs, series_sources, domain, synthetic, extra_files=()):
-    """runs: list of dict(zr, zr_name, ds, ds_source, path, d, bounds), main run first. -> (sqlite bytes, settings for the page)"""
+    """runs: list of dict(zr, zr_name, ds, ds_source, path, d, bounds), main run first; sets "quality" (has the section
+    data_quality) in each. -> (sqlite bytes, settings for the page)"""
     cfg = DOMAINS[domain]
     main = runs[0]
     fd, tmp = tempfile.mkstemp(suffix=".sqlite")
@@ -789,6 +861,14 @@ def build_database(runs, series_sources, domain, synthetic, extra_files=()):
                         db.execute("INSERT INTO wert_stand_alle_le VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NULL)", (l["ds"], l["zr"], z) + c)
                     else:
                         db.execute("INSERT INTO wert_stand VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,NULL)", (l["ds"], l["zr"], ent, z) + c)
+
+        # data quality: each source keeps its own section (the page shows the one of the selected period and data state)
+        queries = {}
+        for l in runs:
+            s = quality_section(l["d"], l["path"])
+            l["quality"] = bool(s)
+            if s:
+                insert_quality(db, l, s, queries)
 
         for v, src, le in (("v_wert", "wert", "w.le, "), ("v_wert_alle_le", "wert_alle_le", "")):
             db.execute(f"""CREATE VIEW {v} AS SELECT w.zeitraum, {le}w.zeile, k.block, k.abschnitt, k.kategorie, k.merkmal, k.untermerkmal, k.status,
@@ -862,7 +942,7 @@ FROM {src} w JOIN kennzahl k ON k.zeile = w.zeile""")
         db.close()
         os.unlink(tmp)
     return data, {"kern": [{"k": x["k"], "t": x["t"], "gfk": bool(x["gfk"])} for x in kern], "profilZeile": profile, "gfkZeilen": gfk,
-                  "states": states, "series_values": n_series}
+                  "states": states, "series_values": n_series, "quality": sum(l["quality"] for l in runs)}
 
 
 # ===================================================================== page
@@ -924,8 +1004,12 @@ def fonts_css(vendor, pins, download):
     return "\n".join(out)
 
 
-def build_page(template, vendor, db, values, title, text, nav, pins=VENDOR_PINS, download=True):
+NAV_QUALITY = '<a href="#dq" data-v="dq">Datenqualität</a>'      # only with a source that carries data_quality
+
+
+def build_page(template, vendor, db, values, title, text, nav, pins=VENDOR_PINS, download=True, quality=False):
     page = template.read_text(encoding="utf-8").replace("{{TITEL}}", title).replace("{{TEXT}}", text).replace("{{NAV_A}}", nav)
+    page = page.replace("{{NAV_DQ}}", NAV_QUALITY if quality else "")
     head = re.search(r'<link rel="preconnect"[^\n]*\n<link rel="preconnect"[^\n]*\n<link rel="stylesheet" href="https://fonts\.googleapis\.com[^"]*">\n', page)
     scripts = re.search(r'<script src="https://cdnjs[^"]*sql-asm\.js"></script>\n<script src="https://cdnjs[^"]*d3\.min\.js"></script>\n'
                         r'<script src="https://cdn\.jsdelivr\.net[^"]*plot\.umd\.min\.js"></script>\n', page)
@@ -1074,7 +1158,7 @@ def main(argv=None):
         "unterdrueckung": {"aktiv": any(l["suppressed"] for l in runs), "laeufe": suppressed_series, "fuss": footer([l["suppressed"] for l in runs])},
     }
     title = args.title or cfg["title"]
-    html = build_page(args.template, args.vendor, db, values, title, cfg["text"], cfg["nav"], download=not args.offline)
+    html = build_page(args.template, args.vendor, db, values, title, cfg["text"], cfg["nav"], download=not args.offline, quality=bool(info["quality"]))
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(f"<!-- {title}: offline dashboard built {built.isoformat(timespec='seconds')} by build_dashboard.py from {', '.join(files)}. "
                            "Aggregates per LE, internal use only. -->\n" + html, encoding="utf-8")
@@ -1082,7 +1166,8 @@ def main(argv=None):
           f"{len(names)} period(s), {len(info['states'])} data state(s), {info['series_values']} time series values, synthetic={'yes' if synthetic else 'no'}")
     for l in runs:
         print(f"  {l['path'].name}: period '{l['zr_name']}', data state {l['ds']} ({l['ds_source']})"
-              + (", not suppressed" if not l["suppressed"] else "" if l["bounds"] else ", complementary suppression: no bounds"))
+              + (", not suppressed" if not l["suppressed"] else "" if l["bounds"] else ", complementary suppression: no bounds")
+              + ("" if mode == "datenkranz" else ", with data_quality" if l["quality"] else ", no data_quality (view Datenqualität not available)"))
     return 0
 
 

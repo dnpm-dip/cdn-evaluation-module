@@ -1648,7 +1648,7 @@ def run_passes(read_rows, read_failures, start, end, reference_date, min_medical
             continue
         kind, submission = row_kind(row)
         if kind in (TEST_ROW, CASE_ROW):
-            quality.submission(leistungserbringer(row), row.content)
+            quality.submission(leistungserbringer(row), row.content, submission_date(row))     # dated as in the matrix
         if kind == UNREADABLE_ROW:
             unreadable_rows.append(SubmissionRow(row.case, row.submitted_at, None, row.site, row.reason))
         elif kind == TEST_ROW:
@@ -1679,7 +1679,7 @@ def run_passes(read_rows, read_failures, start, end, reference_date, min_medical
         """
         rows = sorted(rows, key=submitted_order)     # stable: equal times keep the input order
         case = Case(key, leistungserbringer(rows[0]), rows)
-        quality.episode(case.le, case.submissions)
+        quality.episode(case.le, case.submissions, [submission_date(r) for r in rows])     # dated as in the matrix
         with_initial = any(submission_type(s) == "initial" for s in case.submissions)
         problems, e = [], None
         if with_initial:
@@ -1863,8 +1863,16 @@ def run_passes(read_rows, read_failures, start, end, reference_date, min_medical
                         "rows": series_rows},
         # not suppressed, as the matrix; it counts every episode with a dated initial submission, also a case the
         # matrix can't read (Rückfrage)
-        "data_quality": quality.section(entities=entities, labels={TOTAL: TOTAL, **labels}),
+        "data_quality": quality_section(quality, entities, {TOTAL: TOTAL, **labels}),
     }
+
+
+def quality_section(quality, entities, labels):
+    section = quality.section(entities=entities, labels=labels)
+    section["notes"].append(
+        "Abweichung von der Matrix: der Abschnitt zählt jede Episode mit datierter Erstmeldung, auch Fälle, die die Matrix "
+        "als nicht auswertbar zurückfragt; seine Fallzahl kann daher über der der Matrix liegen.")
+    return section
 
 
 def fmt(x, delimiter):

@@ -795,12 +795,38 @@ class DataQualityTests(unittest.TestCase):
         hidden = sum(v[k] == "<5" for r in by_code for v in r["values"].values() for k in ("value", "base"))
         # without Orpha code: the base in three lines and one count of LE-B; fewer than three code systems: the same of both LEs
         self.assertEqual((section["suppressed"], hidden), (12, 12))
-        self.assertIn("12 Zellen", section["notes"][-1])
+        self.assertIn("12 Zellen", section["notes"][-2])
         self.assertNotIn(dq.NOT_SUPPRESSED, section["notes"])
         # --min-cell 1 suppresses nothing
         exact = run(self.rows(), min_cell=1)
         self.assertEqual(quality(exact, 23, dq.MISSING, "LE-B", without), (1, 1, 100.0))
         self.assertEqual(exact["data_quality"]["suppressed"], 0)
+
+    def test_a_case_is_dated_by_the_initial_submission_the_matrix_dates_it_by(self):
+        # two initial submissions: the first one sent dates the case in the matrix, also if the second has the earlier date
+        rows = [row("a", datenkranz("t1", submitted="2025-04-10"), "2025-04-10T10:00:00", "LE-A"),
+                row("a", datenkranz("t2", submitted="2025-03-20"), "2025-04-11T10:00:00", "LE-A")]
+        cases = "Fallzahl gesamt (Episoden mit Erstmeldung)"
+        for start, end, n in ((date(2025, 1, 1), date(2025, 4, 1), 0), (date(2025, 4, 1), date(2025, 7, 1), 1)):
+            result = run(rows, start=start, end=end)
+            self.assertEqual((get(result, "Fälle", cases), quality(result, 4, dq.WITH_INITIAL)[0]), (n, n), start)
+            self.assertEqual(quality(result, 19, "trioGenome")[0], n)
+
+    def test_the_notes_say_where_the_section_differs_from_the_matrix(self):
+        # a case the matrix can't read (no diagnosticAssessment) is a case of the section; variants of an earlier submission
+        broken = datenkranz("t1")
+        del broken["case"]["diagnosisRd"]["diagnosticAssessment"]
+        molecular = {"smallVariants": [{"zygosity": "hemi"}]}
+        rows = [row("a", broken, site="LE-A"),
+                row("b", datenkranz("t2", molecular=molecular), "2025-03-01T10:00:00", "LE-A"),
+                row("b", datenkranz("t3", "followup", submitted="2025-09-01"), "2025-09-01T10:00:00", "LE-A")]
+        result = run(rows)
+        self.assertEqual(get(result, "Fälle", "Fallzahl gesamt (Episoden mit Erstmeldung)"), 1)
+        self.assertEqual(quality(result, 4, dq.WITH_INITIAL)[0], 2)
+        self.assertEqual(quality(result, 27, dq.SUM)[0], 1)
+        note = result["data_quality"]["notes"][-1]
+        for text in ("nicht auswertbar zurückfragt", "Varianten der letzten Einreichung", "stehen nur in Gesamt"):
+            self.assertIn(text, note)
 
     def test_only_rd_submissions(self):
         other = datenkranz("t9")

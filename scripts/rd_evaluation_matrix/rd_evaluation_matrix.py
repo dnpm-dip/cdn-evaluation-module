@@ -1136,18 +1136,15 @@ def run(rows, failures, heads, start, end, reference_date, min_cell=5, min_medic
     """The matrix of the cases with initial submission in [start, end) (None: open), suppressed (primary only)"""
     ev = evaluate(rows, failures, heads, start, end, reference_date, min_medical_days, suppress_scope, follow_up_months)
     result = render(ev, min_cell)
-    result["data_quality"] = data_quality(rows, start, end, result["entities"], result["labels"], min_cell)
+    result["data_quality"] = quality_section(quality_evaluation(rows, start, end), result["entities"], result["labels"], min_cell)
     return result
 
 
-def data_quality(rows, start, end, entities, labels, min_cell):
+def quality_evaluation(rows, start, end):
     """
-    The section "data_quality" of the result: the queries of data_quality_mvh.py (metadata and RD) for the RD
-    submissions, the episodes and their LE built as in build_cases. It counts every episode with a dated initial
-    submission in [start, end), also a case the matrix can't read (Rückfrage), by its earliest initial submission.
-    Suppressed as the matrix, primary only: in the lines that depend on the diagnosis codes ("by_diagnosis_code": the
-    cases without Orpha code are a row of section Orphacode too) an LE's count or base of 1 to min_cell - 1 is
-    "<min_cell", its share left out. Every other line is exact.
+    The queries of data_quality_mvh.py (metadata and RD) for the RD submissions, with the cases of the matrix: the
+    episodes and their LE built as in build_cases, a case dated by the initial submission the matrix dates it by (the
+    first one sent, Case.initial). Unlike the matrix it also counts a case the matrix can't read (Rückfrage).
     """
     quality = dq.Evaluation(start, end, diseases=dq.RARE)
     episodes = {}
@@ -1159,7 +1156,17 @@ def data_quality(rows, start, end, entities, labels, min_cell):
             episodes.setdefault(row.case, []).append(row)
     for subs in episodes.values():
         subs = sorted(subs, key=submitted_order)
-        quality.episode(leistungserbringer(subs[0]), [r.content for r in subs])
+        initial = next((n for n, r in enumerate(subs) if submission_type(r.content) == "initial"), None)
+        quality.episode(leistungserbringer(subs[0]), [r.content for r in subs], initial=initial)
+    return quality
+
+
+def quality_section(quality, entities, labels, min_cell):
+    """
+    The section "data_quality" of the result. Suppressed as the matrix, primary only: in the lines that depend on the
+    diagnosis codes ("by_diagnosis_code": the cases without Orpha code are a row of section Orphacode too) an LE's
+    count or base of 1 to min_cell - 1 is "<min_cell", its share left out. Every other line is exact.
+    """
     section = quality.section(entities=entities, labels=labels)
     hidden = 0
     for r in section["rows"]:
@@ -1172,7 +1179,13 @@ def data_quality(rows, start, end, entities, labels, min_cell):
         "Keine Zellen unterdrückt (--min-cell 1)." if min_cell <= 1 else
         f"Unterdrückt wie die Diagnosezeilen der Matrix, nur primär: in den Zeilen, die von den Diagnosecodes abhängen "
         f"(Zeile 23 ohne Orpha-Code und mit weniger als drei Codesystemen), Fallzahl und Basis eines LE von 1 bis "
-        f"{min_cell - 1} (<{min_cell}), {hidden} Zellen. Alle anderen Zeilen und Gesamt sind exakt."]
+        f"{min_cell - 1} (<{min_cell}), {hidden} Zellen. Alle anderen Zeilen und Gesamt sind exakt.",
+        "Abweichungen von der Matrix: der Abschnitt zählt jede Episode mit datierter Erstmeldung, auch Fälle, die die Matrix "
+        "als nicht auswertbar zurückfragt; seine Fallzahl kann daher über der der Matrix liegen. Varianten und Empfehlungen "
+        "stammen hier aus der letzten Einreichung, die molecular bzw. einen Plan mit Inhalt enthält; die Matrix wertet die "
+        "Varianten der letzten Einreichung und die Empfehlungen aller Einreichungen aus. Die Spalten sind die LE der "
+        "Matrix (LE mit Fall oder Rückfrage im Zeitraum): Einreichungen (Zeilen 6 und 7) eines LE, der im Zeitraum nur "
+        "Korrekturen, Folgemeldungen oder Tests hat, stehen nur in Gesamt."]
     return section
 
 

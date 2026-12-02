@@ -1236,6 +1236,29 @@ class DataQualityTests(unittest.TestCase):
         self.assertEqual(quality(result, 57, "2"), (1, 2, 50.0))                 # the state of the later follow-up
         self.assertEqual(quality(result, 6, "followup")[0], 0)                   # the submission itself is after the period
 
+    def test_submissions_are_dated_as_in_the_matrix(self):
+        # without metaData.submission.date the matrix dates a submission by the time of the export (submittedAt)
+        undated = datenkranz("t1", submitted="2025-03-10")
+        undated["metaData"]["submission"]["date"] = None
+        rows = [row("a", undated, "2025-03-10T10:00:00"),
+                row("a", datenkranz("t2", "correction", submitted="2025-04-02"), "2025-04-02T10:00:00")]
+        cases = "Fallzahl gesamt (Episoden mit Erstmeldung)"
+        for start, end, n in ((date(2025, 1, 1), date(2025, 4, 1), 1), (date(2025, 4, 1), date(2025, 7, 1), 0)):
+            result = run(rows, start=start, end=end)
+            self.assertEqual((get(result, "Fälle", cases), quality(result, 4, dq.WITH_INITIAL)[0]), (n, n), start)
+            self.assertEqual(quality(result, 4, dq.WITHOUT_INITIAL)[0], 0)
+            self.assertEqual(quality(result, 6, "initial")[0], n)
+
+    def test_a_malformed_case_is_a_rueckfrage_not_the_end_of_the_run(self):
+        broken = datenkranz("t1")
+        broken["case"]["diagnosisOd"] = "unknown"
+        result = run([row("a", broken), row("b", datenkranz("t2", grading="2"))])
+        self.assertEqual(get(result, "Fälle", "Fallzahl gesamt (Episoden mit Erstmeldung)"), 1)
+        self.assertEqual(len([p for p in result["problems"] if p["problem"] == dm.P_UNREADABLE]), 1)
+        self.assertEqual(quality(result, 57, "2"), (1, 2, 50.0))
+        self.assertEqual(quality(result, 57, dq.MISSING), (1, 2, 50.0))
+        self.assertIn("nicht auswertbar zurückfragt", result["data_quality"]["notes"][-1])
+
     def test_only_oncology_submissions(self):
         rare = datenkranz("t9", disease="rare")
         result = run(self.rows() + [row("z", rare)])

@@ -297,6 +297,13 @@ class FieldTests(unittest.TestCase):
         section = evaluate(odd)
         self.assertEqual((cell(section, 6, "resend"), cell(section, 6, dq.OTHER)), ((3, 7, 42.9), (4, 7, 57.1)))
         self.assertNotIn("secret-type", json.dumps(section))
+        # ... counted in the period of the submissions, also if their cases belong to an earlier period
+        later = [r for i in range(3) for r in (row(submission(f"i{i}", date="2026-03-10"), patient=f"l{i}"),
+                                                row(submission(f"r{i}", "resend", date="2026-05-10"), patient=f"l{i}"))]
+        self.assertEqual(cell(evaluate(later, "2026-04-01", "2026-07-01"), 6, "resend"), (3, 3, 100.0))
+        quarters = dq.run(Rows(later), resolution=dq.QUARTER)
+        self.assertEqual(cell(quarters.section("2026-Q2"), 6, "resend"), (3, 3, 100.0))
+        self.assertEqual(cell(quarters.section(), 6, "resend"), (3, 6, 50.0))
 
     def test_a_value_that_reads_like_a_special_line_stays_a_value(self):
         # a site writes "(fehlt)" into the field: that is a value the schema doesn't know, not a missing field

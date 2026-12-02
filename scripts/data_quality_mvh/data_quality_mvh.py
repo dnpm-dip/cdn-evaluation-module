@@ -850,6 +850,17 @@ class Evaluation:
                 changes = changed_paths(flatten(contents[n - 1]), flatten(content)) or [NO_CHANGE] if n else [NO_PREVIOUS]
                 self.count(periods, le, {(i, False, value): 1 for value in [BASE] + changes})
 
+        # in how many episodes a submission type the schema doesn't know occurs (row 6), per period of its submissions,
+        # whatever the period of the case: section lists it from MIN_SHOWN episodes on (three submissions of one case
+        # are one case)
+        i, seen = self.index[TYPES], set()
+        for n, kind in enumerate(types):
+            value = label(kind)
+            for period in self.periods(dates[n]) if value not in self.fields[i].known and value not in SPECIAL else ():
+                if (period, value) not in seen:
+                    seen.add((period, value))
+                    self.count((period,), le, {(i, None, value): 1})
+
         # the case: dated by its earliest initial submission, of equal dates the first sent (as
         # dnpm_evaluation_matrix.initial_submission); without one the episode is no case
         if initial == EARLIEST:
@@ -878,15 +889,6 @@ class Evaluation:
                 if f.kind == ENUM and per_case is False and value != BASE and value not in f.known and value not in SPECIAL:
                     counts[(i, None, value)] = 1
         self.count(periods, le, counts)
-        # the same for the submission types (row 6): in how many episodes a type the schema doesn't know occurs, per
-        # period of its submissions (three submissions of one case are one case)
-        i, seen = self.index[TYPES], set()
-        for n, kind in enumerate(types):
-            value = label(kind)
-            for period in self.periods(dates[n]) if value not in self.fields[i].known and value not in SPECIAL else ():
-                if (period, value) not in seen:
-                    seen.add((period, value))
-                    self.count((period,), le, {(i, None, value): 1})
 
     def found_periods(self):
         """The whole period and the quarters or months with data, in order"""

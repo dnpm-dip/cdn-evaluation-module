@@ -439,7 +439,7 @@ def case_lines(facts, unreadable, due_days, no_gfk1=0):
     # the categorical sections of the matrix, with its labels, so the distributions can be followed over time
     for sex in ("m", "w", "d", "unbekannt"):
         count(B_SEX, sex, lambda f: f.e.sex == sex)
-    for group in rdm.AGE_GROUPS:
+    for group in rdm.AGE_GROUPS + (rdm.AGE_UNKNOWN,):
         count(B_AGE, group, lambda f: f.e.age_group == group)
     for insurance in ("GKV", "PKV", "andere"):
         count(B_INSURANCE, insurance, lambda f: f.e.insurance == insurance)
@@ -591,7 +591,8 @@ def run(rows, failures, start, end, reference_date, min_cell=0, resolution=MONTH
             first_rows[row.case] = row
         le = rdm.leistungserbringer(row)
         if submitted is None:
-            events[(le, None, WITHOUT_DATE)] += 1
+            if not (start or end):      # undated: in a run without --from/--until only, as in the matrix
+                events[(le, None, WITHOUT_DATE)] += 1
             continue
         if not in_range(submitted):
             continue

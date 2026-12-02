@@ -254,10 +254,10 @@ class LeTests(unittest.TestCase):
 
     def test_a_failure_of_an_evaluated_episode_is_marked(self):
         # a later submission of an evaluated episode could not be converted: the case keeps its older state
-        failures = [rdm.Failure("UKT", json.dumps("a"), "t2", "conversion failed: x")]
-        result = run([row("a", datenkranz("t1"), site="UKT")], failures=failures)
-        self.assertEqual(get(result, "Fälle", "Fallzahl gesamt (Episoden mit Erstmeldung)", "UKT"), 1)
-        self.assertEqual(get(result, "Fälle", "davon Episode mit älterem Stand ausgewertet (eine spätere Einreichung nicht konvertierbar)", "UKT"), 1)
+        failures = [rdm.Failure("LE-T", json.dumps("a"), "t2", "conversion failed: x", "2025-03-02T10:00:00")]    # after the converted one
+        result = run([row("a", datenkranz("t1"), site="LE-T")], failures=failures)
+        self.assertEqual(get(result, "Fälle", "Fallzahl gesamt (Episoden mit Erstmeldung)", "LE-T"), 1)
+        self.assertEqual(get(result, "Fälle", "davon Episode mit älterem Stand ausgewertet (eine spätere Einreichung nicht konvertierbar)", "LE-T"), 1)
         self.assertEqual(problems(result, rdm.P_NOT_CONVERTED), 1)
 
 

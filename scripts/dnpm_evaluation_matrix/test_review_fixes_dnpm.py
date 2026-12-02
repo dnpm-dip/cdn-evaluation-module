@@ -224,5 +224,40 @@ class Round2WriteTests(unittest.TestCase):
             self.assertEqual(sorted(os.listdir(tmp)), ["out.json", "out_zeitreihe.csv"])
 
 
+class Round2CountingTests(unittest.TestCase):
+    """The second review of 02.12.2026"""
+
+    def test_every_provision_of_a_consent_counts(self):
+        def two(*provisions):
+            return {"resourceType": "Consent", "provision": {"type": "deny", "provision": [
+                {"type": kind, "period": {"start": start, **({"end": end} if end else {})},
+                 "code": [{"coding": [{"code": MDAT_RESEARCH_USE}]}]} for kind, start, end in provisions]}}
+        at = date(2025, 3, 1)
+        self.assertTrue(dm.permits_research_use([{"scope": two(("permit", "2023-02-01", "2025-02-01"), ("permit", "2025-02-02", "2030-01-01"))}], at))
+        self.assertFalse(dm.permits_research_use([{"scope": two(("permit", "2025-01-01", "2030-01-01"), ("deny", "2025-02-01", None))}], at))
+
+    def test_a_stale_failure_is_stale_in_its_own_period(self):
+        rows = [row("a", datenkranz("A1", submitted="2025-11-10"))]
+        failure = dm.Failure("LE-A", rows[0].case, "T2", "2026-02-15T10:00:00", "conversion failed")
+        stale = ("Fälle", "davon Episode mit älterem Stand ausgewertet (eine spätere Einreichung nicht konvertierbar)")
+        q4 = evaluate(rows, [failure], date(2025, 10, 1), date(2026, 1, 1))[0]
+        q1 = evaluate(rows, [failure], date(2026, 1, 1), date(2026, 4, 1))[0]
+        whole = evaluate(rows, [failure])[0]
+        self.assertEqual([get(r, *stale) for r in (q4, q1, whole)], [0, 1, 1])
+        undated = dm.Failure("LE-A", rows[0].case, "T3", "", "conversion failed")
+        self.assertEqual(get(evaluate(rows, [undated])[0], *stale), 0)
+
+    def test_a_library_type_list_makes_the_case_unreadable_not_the_run(self):
+        broken = datenkranz("B")
+        broken["case"]["diagnosisOd"]["libraryType"] = ["wgs"]
+        result, _ = evaluate([row("a", datenkranz("A")), row("b", broken)])
+        self.assertEqual((get(result, *CASES), get(result, dm.PROBLEMS_SECTION, dm.P_UNREADABLE)), (1, 1))
+
+    def test_an_implausible_age_is_in_no_age_group(self):
+        result, _ = evaluate([row("a", datenkranz("A", birth="1880-01"))])
+        self.assertEqual(get(result, "Alter bei Einschluss (GFK1)", "80+ Jahre"), 0)
+        self.assertEqual(get(result, "Alter bei Einschluss (GFK1)", dm.MISSING), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

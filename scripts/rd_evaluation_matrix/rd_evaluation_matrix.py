@@ -85,6 +85,7 @@ ASSESSMENT_STATUS = {
 PARTIAL = "partialGeneticDiagnosis"
 
 NEONATE_DAYS = 37  # as in the stakeholders' template (not the WHO's 28)
+AGE_UNKNOWN = "unbekannt (Alter unplausibel)"    # birth after GFK1 or more than 130 years before: in no age group
 NEONATES, CHILDREN, ADOLESCENTS, ADULTS, SENIORS = (
     f"Neonaten (bis {NEONATE_DAYS} Tage)", f"Kinder ({NEONATE_DAYS + 1} Tage - 12 Jahre)", "Jugendliche (13-17 Jahre)",
     "Erwachsene (18-64 Jahre)", "Senioren (65+ Jahre)",
@@ -445,7 +446,8 @@ def submission_meta(content):
 
 
 def submission_type(content):
-    return submission_meta(content)["type"]
+    """metaData.submission.type, None if missing (the case is then unreadable, not the run)"""
+    return submission_meta(content).get("type")
 
 
 def submitted_order(row):
@@ -573,10 +575,15 @@ def permits_research_use(research_consents, reference_date):
         return any(c.get("code") == code for cc in provision.get("code") or [] for c in cc.get("coding") or [])
 
     def find(consent, code):
+        """Every provision of a consent with the code: the top one and the nested ones"""
         top = consent.get("provision") or {}
-        if has_code(top, code):
-            return top
-        return next((p for p in top.get("provision") or [] if has_code(p, code)), None)
+        return [p for p in [top] + list(top.get("provision") or []) if isinstance(p, dict) and has_code(p, code)]
+
+    def in_effect(provision):
+        """A provision whose period covers the date (a missing bound is open)"""
+        period = provision.get("period") or {}
+        start, end = parse_date(period.get("start")), parse_date(period.get("end"))
+        return (start is None or start <= reference_date) and (end is None or end >= reference_date)
 
     def permitted(provision):
         period = provision.get("period") or {}
@@ -593,20 +600,16 @@ def permits_research_use(research_consents, reference_date):
         if not isinstance(consent, dict):
             continue
         for code in RESEARCH_PROVISIONS:
-            if code in denied:  # an explicit denial wins
-                continue
-            provision = find(consent, code)
-            if provision is None:
+            provisions = find(consent, code)
+            if not provisions:
                 decisions.pop(code, None)
-            elif provision.get("type") == "permit" and (parse_date((provision.get("period") or {}).get("start")) or date.min) > reference_date:
-                continue    # a permit that starts after the date is not in effect yet: it neither permits nor denies
-            elif provision.get("type") == "permit":
-                # a permit outside its validity (expired) is no denial: it doesn't take back another one, the renewal
-                decisions[code] = decisions.get(code, False) or permitted(provision)
-            else:
-                decisions[code] = False
-                denied.add(code)
-    return any(decisions.values())
+            for provision in provisions:        # every one: an expired permit and its renewal, a permit and a denial
+                if provision.get("type") == "permit":
+                    # a permit outside its validity (expired, not yet started) neither permits nor takes back another one
+                    decisions[code] = decisions.get(code, False) or permitted(provision)
+                elif in_effect(provision):
+                    denied.add(code)            # an explicit denial in effect at the date beats a permit
+    return any(valid for code, valid in decisions.items() if code not in denied)
 
 
 def dip_reason(case):
@@ -705,6 +708,16 @@ def readable(s):
         return None
 
 
+def day_or_month(s):
+    """A date, a month (YYYY-MM) as its 15th as on the timeline (rd_time_series); None if missing or unreadable"""
+    if isinstance(s, str) and re.fullmatch(r"\d{4}-\d{2}", s.strip()):
+        try:
+            return date(int(s[:4]), int(s[5:7]), 15)
+        except ValueError:
+            return None
+    return readable(s)
+
+
 def follow_up_event(entry):
     """The identity of a follow-up event within its episode: its followUpDate; without one, the whole entry"""
     date_ = entry.get("followUpDate")
@@ -735,8 +748,11 @@ def evaluate_case(case, reference_date, min_medical_days, follow_up_months=FU_MO
 
     gfk1 = parse_date(meta["molecularBoardDecisionDate"])
     years, days = age(meta["birthDate"], gfk1)
-    if days < 0 or years > 130:
+    implausible_age = days < 0 or years > 130
+    if implausible_age:
         problems.append((P_AGE, f"{years} Jahre bei Einschluss (metaData.birthDate {meta['birthDate']}, GFK1 {gfk1})"))
+    if any(not isinstance(submission_type(s), str) for s in case.submissions):
+        raise ValueError("metaData.submission.type fehlt oder ist kein Text")
 
     # GFK2: the first case conference after the indication board, over all submissions
     plans = [
@@ -839,12 +855,12 @@ def evaluate_case(case, reference_date, min_medical_days, follow_up_months=FU_MO
     # the data holders, 02.12.2026); an entry without followUpDate is an event of its own
     fu_entries = list({follow_up_event(f): f for s in case.submissions
                        for f in ((s.get("followUp") or {}).get("followUpRds") or []) if isinstance(f, dict)}.values())
-    fu_dates = sorted({d for d in (readable(f.get("followUpDate")) for f in fu_entries) if d})
+    fu_dates = sorted({d for d in (day_or_month(f.get("followUpDate")) for f in fu_entries) if d})
     gfk2 = min(d for d, _ in later) if later else None
     # deceased at the reference date: a follow-up up to it (or undated) with a death up to it (or undated), as the oncology
     # matrix: a death reported after the reference date doesn't change the state then
-    deceased = any(f.get("vitalStatus") == "deceased" and (readable(f.get("followUpDate")) or date.min) <= reference_date
-                   and (readable(f.get("deathDate")) or date.min) <= reference_date for f in fu_entries)
+    deceased = any(f.get("vitalStatus") == "deceased" and (day_or_month(f.get("followUpDate")) or date.min) <= reference_date
+                   and (day_or_month(f.get("deathDate")) or date.min) <= reference_date for f in fu_entries)
     # molecular of the latest submission that has it: a later submission without molecular (also a correction) leaves it
     # unchanged (decision of the data holders, 02.12.2026), as in data_quality_mvh.py and the oncology matrix
     molecular = next((s["molecular"] for s in reversed(case.submissions) if isinstance(s.get("molecular"), dict)), {})
@@ -862,8 +878,8 @@ def evaluate_case(case, reference_date, min_medical_days, follow_up_months=FU_MO
         case_status            = OPEN if is_open else status,
         partial                = assessment == PARTIAL,
         sex                    = {"male": "m", "female": "w", "other": "d"}.get(meta.get("gender"), "unbekannt"),
-        age_group              = age_group(years, days),
-        adult                  = years >= 18,
+        age_group              = AGE_UNKNOWN if implausible_age else age_group(years, days),
+        adult                  = None if implausible_age else years >= 18,     # None: in neither block by age
         insurance              = meta.get("coverageType") if meta.get("coverageType") in ("GKV", "PKV") else "andere",
         no_indication          = meta.get("decisionToInclude") is False,
         library_type           = library_type,
@@ -1007,7 +1023,7 @@ def matrix_rows(cases, losses, problem_counts, with_groups, months=(), follow_up
         count(s, sex, lambda e: e.sex == sex)
 
     s = "Alter bei Einschluss (GFK1)"
-    for group in AGE_GROUPS:
+    for group in AGE_GROUPS + (AGE_UNKNOWN,):
         count(s, group, lambda e: e.age_group == group)
 
     s = "Versicherung"
@@ -1105,7 +1121,7 @@ def matrix_rows(cases, losses, problem_counts, with_groups, months=(), follow_up
     count(s, "mit Orphacode, aber noMatchingCodeExists = true", lambda e: e.orpha_code is not None and e.no_matching_code)
 
     if with_groups:
-        for s, block in zip(DISEASE_GROUP_BLOCKS, (cases, [e for e in cases if e.adult], [e for e in cases if not e.adult])):
+        for s, block in zip(DISEASE_GROUP_BLOCKS, (cases, [e for e in cases if e.adult is True], [e for e in cases if e.adult is False])):
             for group in DISEASE_GROUPS:
                 of_group = [e for e in block if e.group == group]
                 count(s, group, lambda e: e.group == group, block, f"Fälle ({s})")
@@ -1319,14 +1335,16 @@ def evaluate(rows, failures, heads, start, end, reference_date, min_medical_days
         if in_period(first):        # dated by its first submission
             problem(le, P_WITHOUT_INITIAL, key, tan, "nur Folgemeldungen/Ergänzungen/Korrekturen, keine Erstmeldung "
                     "(oder eine Erstmeldung ohne lesbares metaData.submission.date)")
-    evaluated_keys = {e.key for e in evaluated}
-    last_order = {c.key: c.last_order for c in cases if c.key in evaluated_keys}
+    # the latest converted submission of every case, whatever its period: a failure is stale if it came after it (a
+    # failure or submission without a comparable time is never called stale)
+    last_order = {c.key: c.last_order for c in (cases if not (start or end) else build_cases(rows)[0])}
     stale = Counter()
     for f in failures:
         if not in_period(readable(f.submitted_at)):     # dated by submittedAt
             continue
         # stale: the case is evaluated with an older state, the failed submission came after its latest converted one
-        later = f.case in last_order and submitted_order(f) > last_order[f.case]
+        later = (f.case in last_order and submitted_order(f)[0] == 0 == last_order[f.case][0]
+                 and submitted_order(f) > last_order[f.case])
         if later:
             stale[str(f.site or "?")] += 1
         problem(str(f.site or "?"), P_NOT_CONVERTED, f.case, f.tan,
@@ -1524,14 +1542,6 @@ def write_outputs(output, result, delimiter=";", xlsx=False, issues=None):
     finally:
         shutil.rmtree(stage, ignore_errors=True)
     return paths
-
-
-def remove_files(paths):
-    for path in paths:
-        try:
-            os.remove(path)
-        except FileNotFoundError:
-            pass
 
 
 IGNORED_RUECKFRAGEN = ("--rueckfragen-per-le has no effect any more: no case lists (Rückfragen) are written; use "

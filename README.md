@@ -152,11 +152,15 @@ with a hint, and results written with them are still read by `fill_template.py` 
 of an episode are ordered by `submittedAt` parsed as a time (time zones to UTC), as in the oncology matrix, a
 submission without a readable `submittedAt` by its `metaData.submission.date`; the latest one gives the case's state.
 As in the oncology matrix, a submission the export couldn't convert counts in the period of its `submittedAt` (stale
-only if it came after the latest converted one), an episode without initial submission in that of its first
-submission; an undated one only in a run without `--from`/`--until`. A `libraryType` the schema doesn't have is
-tallied as `anderer Wert (nicht im Schema)` and not sequenced; a birth date after GFK1 (or more than 130 years
-before) is the plausibility check `Alter unplausibel`. An expired broad consent permit doesn't take back its renewal;
-an explicit denial still wins. The LE names `Gesamt`/`gesamt` are refused, and so is an export with a table name
+only if it came after the latest converted submission of its case, whatever the period of the case, and both have a
+readable time), an episode without initial submission in that of its first submission; an undated one only in a run
+without `--from`/`--until` (also in the time series). A `libraryType` the schema doesn't have is tallied as
+`anderer Wert (nicht im Schema)` and not sequenced; a submission without `metaData.submission.type` makes its case
+unreadable. A birth date after GFK1 (or more than 130 years before) is the plausibility check `Alter unplausibel`;
+such a case is in the age row `unbekannt (Alter unplausibel)` and in no age group (oncology: `nicht angegeben`).
+Every research provision of a broad consent counts: an expired permit doesn't take back its renewal, and an explicit
+denial in effect at the date beats a permit. Follow-up and death dates given as a month count as its 15th, as on the
+timeline. The LE names `Gesamt`/`gesamt` are refused, and so is an export with a table name
 twice.
 
 Follow-up (sections `Follow-up (Fälle mit GFK2)`, `Dauer GFK2 bis erstes Follow-up`,

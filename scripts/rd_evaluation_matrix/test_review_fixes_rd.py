@@ -385,5 +385,56 @@ class Round2WriteTests(unittest.TestCase):
                 self.assertFalse(os.path.exists(os.path.join(tmp, "out.json")), leftover)
 
 
+class Round2CountingTests(unittest.TestCase):
+    """The second review of 02.12.2026"""
+
+    def test_every_provision_of_a_consent_counts(self):
+        at = date(2025, 3, 1)
+        renewed = consent(("permit", "2023-02-01", "2025-02-01"), ("permit", "2025-02-02", "2030-01-01"))
+        self.assertTrue(rdm.permits_research_use([{"scope": renewed}], at))
+        withdrawn = consent(("permit", "2025-01-01", "2030-01-01"), ("deny", "2025-02-01", None))
+        self.assertFalse(rdm.permits_research_use([{"scope": withdrawn}], at))
+
+    def test_a_stale_failure_is_stale_in_its_own_period(self):
+        rows = [row("a", datenkranz("A1", submitted="2025-11-10"), "2025-11-10T10:00:00")]
+        failure = rdm.Failure(None, rows[0].case, "T2", "conversion failed", "2026-02-15T10:00:00")
+        q4 = evaluate(rows, [failure], date(2025, 10, 1), date(2026, 1, 1))[0]
+        q1 = evaluate(rows, [failure], date(2026, 1, 1), date(2026, 4, 1))[0]
+        whole = evaluate(rows, [failure])[0]
+        self.assertEqual([get(r, *STALE) for r in (q4, q1, whole)], [0, 1, 1])
+        undated = rdm.Failure(None, rows[0].case, "T3", "conversion failed", "")
+        self.assertEqual(get(evaluate(rows, [undated])[0], *STALE), 0)      # no comparable time: not called stale
+
+    def test_an_undated_submission_counts_in_an_unbounded_series_only(self):
+        undated = datenkranz("T9", type_="test")
+        del undated["metaData"]["submission"]["date"]
+        rows = [row("a", datenkranz("A1", submitted="2025-03-01")), row("b", undated)]
+        value = lambda r: next(x["value"] for x in r["rows"] if x["item"] == ts.WITHOUT_DATE and x["le"] == rdm.TOTAL and x["period"] == ts.WHOLE)
+        self.assertEqual(value(ts.run(rows, [], date(2025, 1, 1), date(2025, 4, 1), REFERENCE)), 0)
+        self.assertEqual(value(ts.run(rows, [], None, None, REFERENCE)), 1)
+
+    def test_month_precision_dates_of_a_death_after_the_reference_date(self):
+        death = {"followUpDate": "2027-01", "vitalStatus": "deceased", "deathDate": "2027-01"}
+        rows = [row("a", datenkranz("A", gfk1="2024-01-10", plan_date="2024-02-10", submitted="2024-03-01", follow_up=death))]
+        result = rdm.run(rows, [], HEADS, None, None, date(2026, 3, 31), min_cell=1)
+        self.assertEqual(get(result, rdm.FU_SECTION, f"Stand am Stichtag (Intervall 12 Monate): {rdm.FU_DECEASED}"), 0)
+
+    def test_a_submission_without_type_makes_its_case_unreadable_not_the_run(self):
+        broken = datenkranz("A2", type_="correction", submitted="2025-03-05")
+        del broken["metaData"]["submission"]["type"]
+        alone = datenkranz("C1")
+        del alone["metaData"]["submission"]["type"]
+        rows = [row("a", datenkranz("A1")), row("a", broken, "2025-03-05T10:00:00"), row("b", datenkranz("B1")), row("c", alone)]
+        result = evaluate(rows)[0]
+        self.assertEqual((get(result, *CASES), get(result, rdm.PROBLEMS_SECTION, rdm.P_UNREADABLE)), (1, 1))
+        ts.run(rows, [], None, None, REFERENCE)
+
+    def test_an_implausible_age_is_in_no_age_group(self):
+        result = evaluate([row("a", datenkranz("A", birth="2026-12")), row("b", datenkranz("B"))])[0]
+        self.assertEqual(get(result, "Alter bei Einschluss (GFK1)", rdm.AGE_GROUPS[0]), 0)
+        self.assertEqual(get(result, "Alter bei Einschluss (GFK1)", "unbekannt (Alter unplausibel)"), 1)
+        self.assertEqual(get(result, "Erkrankungsgruppen Pädiatrisch (unter 18)", rdm.NAMED_GROUPS[0], field="base"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

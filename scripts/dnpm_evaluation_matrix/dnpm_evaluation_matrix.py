@@ -777,7 +777,7 @@ def birth_date(birth_month):
 
 
 def age_group(years):
-    if years < 0:
+    if years < 0 or years > 130:        # implausible (P_AGE): in no age group
         return MISSING
     if years <= 17:
         return PAEDIATRIC
@@ -805,10 +805,14 @@ def permits_research_use(research_consents, reference_date):
                    for cc in items(provision.get("code")) for c in items(dig(cc, "coding")))
 
     def find(consent, code):
+        """Every provision of a consent with the code: the top one and the nested ones"""
         top = consent.get("provision") if isinstance(consent.get("provision"), dict) else {}
-        if has_code(top, code):
-            return top
-        return next((p for p in items(top.get("provision")) if isinstance(p, dict) and has_code(p, code)), None)
+        return [p for p in [top] + items(top.get("provision")) if isinstance(p, dict) and has_code(p, code)]
+
+    def in_effect(provision):
+        """A provision whose period covers the date (a missing or unreadable bound is open)"""
+        start, end = parse_date(dig(provision, "period", "start")), parse_date(dig(provision, "period", "end"))
+        return (start is None or start <= reference_date) and (end is None or end >= reference_date)
 
     def permitted(provision):
         start, given_end = parse_date(dig(provision, "period", "start")), dig(provision, "period", "end")
@@ -823,20 +827,16 @@ def permits_research_use(research_consents, reference_date):
         if not isinstance(consent, dict):
             continue
         for code in RESEARCH_PROVISIONS:
-            if code in denied:  # an explicit denial wins
-                continue
-            provision = find(consent, code)
-            if provision is None:
+            provisions = find(consent, code)
+            if not provisions:
                 decisions.pop(code, None)
-            elif provision.get("type") == "permit" and (parse_date(dig(provision, "period", "start")) or date.min) > reference_date:
-                continue    # a permit that starts after the date is not in effect yet: it neither permits nor denies
-            elif provision.get("type") == "permit":
-                # a permit outside its validity (expired) is no denial: it doesn't take back another one, the renewal
-                decisions[code] = decisions.get(code, False) or permitted(provision)
-            else:
-                decisions[code] = False
-                denied.add(code)
-    return any(decisions.values())
+            for provision in provisions:        # every one: an expired permit and its renewal, a permit and a denial
+                if provision.get("type") == "permit":
+                    # a permit outside its validity (expired, not yet started) neither permits nor takes back another one
+                    decisions[code] = decisions.get(code, False) or permitted(provision)
+                elif in_effect(provision):
+                    denied.add(code)            # an explicit denial in effect at the date beats a permit
+    return any(valid for code, valid in decisions.items() if code not in denied)
 
 
 def mv_sequencing_scope(mv_consent):
@@ -1211,7 +1211,7 @@ def submission_fact(row, resolution):
         type=kind if kind in SUBMISSION_TYPES else OTHER,
         death=any(f.get("deathDate") for f in fu), last_contact=any(f.get("lastContactDate") for f in fu),
         therapy_start=any(isinstance(t, dict) and t.get("therapyStartDate") for f in fu for t in items(f.get("therapies"))),
-        library=library if library in dict(LIBRARIES) else (MISSING if library is None else OTHER),
+        library=library if isinstance(library, str) and library in dict(LIBRARIES) else (MISSING if library is None else OTHER),
         recommendation=bool(items(dig(content, "plan", "recommendedSystemicTherapies"))),
         consent=state,
     )
@@ -1732,6 +1732,7 @@ def run_passes(read_rows, read_failures, start, end, reference_date, min_medical
                          "period": period_of(d, resolution) if d else None})
 
     no_gfk1 = []    # (LE, period) of the cases unreadable for want of GFK1
+    last_submitted = {}     # case key: submitted_order of its latest submission, for every case with an initial
 
     def finish(key, rows):
         """
@@ -1742,6 +1743,8 @@ def run_passes(read_rows, read_failures, start, end, reference_date, min_medical
         case = Case(key, leistungserbringer(rows[0]), rows)
         quality.episode(case.le, case.submissions, [submission_date(r) for r in rows])     # dated as in the matrix
         with_initial = any(submission_type(s) == "initial" for s in case.submissions)
+        if with_initial:        # the latest converted submission of every case, whatever its period (stale failures)
+            last_submitted[key] = submitted_order(rows[-1])
         problems, e = [], None
         if with_initial:
             initial_date = submission_date(case.initial)     # the earliest initial (initial_submission)
@@ -1796,14 +1799,14 @@ def run_passes(read_rows, read_failures, start, end, reference_date, min_medical
         d = parse_date(row.submitted_at)
         if in_range(d):
             problem(problems, leistungserbringer(row), P_UNREADABLE, row.case, None, "Einreichung ohne lesbare metaData.submission", d)
-    last_submitted = {e.key: e.last_submitted for e in evaluated}
     stale = Counter()
     for f in failures:
         d = parse_date(f.submitted_at)
         if not in_range(d):
             continue
         # stale: the case is evaluated with an older state, the failed submission came after its latest converted one
-        later = f.case in last_submitted and submitted_order(f) > last_submitted[f.case]
+        later = (f.case in last_submitted and submitted_order(f)[0] == 0 == last_submitted[f.case][0]
+                 and submitted_order(f) > last_submitted[f.case])
         if later:
             stale[(str(f.site or "?"), period_of(d, resolution) if d else None)] += 1
         problem(problems, str(f.site or "?"), P_NOT_CONVERTED, f.case, f.tan,

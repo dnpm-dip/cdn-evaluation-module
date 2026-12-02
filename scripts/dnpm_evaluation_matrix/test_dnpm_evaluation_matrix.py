@@ -609,6 +609,108 @@ class MolecularTests(unittest.TestCase):
         self.assertEqual(get(result, "Füllgrad optionaler Felder (Fälle)", "molecular.complexBiomarkers[].ploidy"), 0)
 
 
+LUNG = "Lunge (C33-C34)"
+BY_LIBRARY = "Sequenzierung nach Tumorentität (eingeschlossene Fälle)"
+GERMLINE = "Keimbahn nach Tumorentität (sequenzierte Fälle)"
+
+
+def entity_by_sequencing_rows():
+    """Lung: WGS with a germline CNV only, WGS with a confirmed germline diagnosis, WES, panel with a confirmed
+    germline diagnosis (LE-B), none, without libraryType, not included; WGS without main diagnosis (LE-B)"""
+    somatic_snv, germline_cnv = {"genomicSource": "somatic"}, {"genomicSource": "germline"}
+    no_library = datenkranz("t5")
+    del no_library["case"]["diagnosisOd"]["libraryType"]
+    return [
+        row("1", datenkranz("t1", molecular={"smallVariants": [somatic_snv], "copyNumberVariants": [germline_cnv]})),
+        row("2", datenkranz("t2", germline=True, molecular={"smallVariants": [somatic_snv]})),
+        row("3", datenkranz("t3", library="wes", molecular={"copyNumberVariants": [germline_cnv]})),
+        row("4", datenkranz("t4", library="panel", germline=True), site="LE-B"),
+        row("5", no_library),
+        row("6", datenkranz("t6", library="none", mtb=None)),
+        row("7", datenkranz("t7", include=False)),
+        row("8", datenkranz("t8", main=None, topography=None, molecular={"smallVariants": [germline_cnv]}), site="LE-B"),
+    ]
+
+
+class EntityBySequencingTests(unittest.TestCase):
+
+    def test_library_type_per_entity_adds_up_to_its_included_cases(self):
+        result = run(entity_by_sequencing_rows())
+        lung = {label: get(result, BY_LIBRARY, f"{LUNG}: {label}") for _, label in dm.LIBRARIES}
+        lung.update({label: get(result, BY_LIBRARY, f"{LUNG}: {label}") for label in (dm.MISSING, dm.OTHER)})
+        self.assertEqual(lung, {"WGS": 2, "lrWGS": 0, "Exom (WES)": 1, "Panel": 1, "keine Sequenzierung (none)": 1,
+                                dm.MISSING: 1, dm.OTHER: 0})          # the case not included is not counted
+        self.assertEqual(get(result, BY_LIBRARY, f"{LUNG}: WGS", field="base"), 6)
+        self.assertEqual(get(result, BY_LIBRARY, f"{LUNG}: WGS", field="percent"), 33.3)
+        self.assertEqual(get(result, BY_LIBRARY, f"{dm.MISSING}: WGS", field="percent"), 100.0)
+        self.assertEqual(get(result, BY_LIBRARY, f"{LUNG}: Panel", "LE-B", "percent"), 100.0)
+        self.assertEqual(get(result, BY_LIBRARY, f"{LUNG}: WGS", "LE-B", "base"), 1)
+        for entity in result["entities"]:
+            for group in dm.ENTITY_LABELS:
+                rows = [r for r in result["rows"] if r["section"] == BY_LIBRARY and r["item"].startswith(f"{group}: ")]
+                self.assertEqual(len(rows), len(dm.LIBRARIES) + 2)
+                self.assertEqual(sum(r["values"][entity]["value"] for r in rows), rows[0]["values"][entity]["base"])
+                self.assertEqual(rows[0]["values"][entity]["base"],
+                                 get(result, "Tumorentität (Hauptdiagnose", group, entity) - (group == LUNG and entity != "LE-B"))
+
+    def test_germline_per_entity_by_whole_genome(self):
+        result = run(entity_by_sequencing_rows())
+
+        def cell(item, entity=dm.TOTAL, group=LUNG):
+            return tuple(get(result, GERMLINE, f"{group}: {item}", entity, f) for f in ("value", "base", "percent"))
+
+        self.assertEqual(cell("sequenziert"), (4, 6, 66.7))
+        self.assertEqual(cell("WGS oder lrWGS"), (2, 4, 50.0))
+        # germline variant on a CNV only counts; the WES case's germline CNV not (no whole genome)
+        self.assertEqual(cell("WGS oder lrWGS, Keimbahnvariante berichtet (genomicSource germline)"), (1, 2, 50.0))
+        self.assertEqual(cell("Keimbahndiagnose bestätigt (germlineDiagnosisConfirmed)"), (2, 4, 50.0))
+        self.assertEqual(cell("WGS oder lrWGS, Keimbahndiagnose bestätigt (germlineDiagnosisConfirmed)"), (1, 2, 50.0))
+        self.assertEqual(cell("Keimbahndiagnose bestätigt (germlineDiagnosisConfirmed)", "LE-B"), (1, 1, 100.0))
+        self.assertEqual(cell("WGS oder lrWGS, Keimbahndiagnose bestätigt (germlineDiagnosisConfirmed)", "LE-B"),
+                         (0, 0, None))
+        self.assertEqual(cell("WGS oder lrWGS, Keimbahnvariante berichtet (genomicSource germline)", group=dm.MISSING),
+                         (1, 1, 100.0))
+        self.assertEqual(cell("sequenziert", "LE-A", dm.MISSING), (0, 0, None))
+        # the base labels name the population
+        base_labels = {r["item"]: r["base_label"] for r in result["rows"] if r["section"] == GERMLINE}
+        self.assertEqual(base_labels[f"{LUNG}: WGS oder lrWGS, Keimbahnvariante berichtet (genomicSource germline)"],
+                         f"sequenzierte Fälle {LUNG} mit WGS oder lrWGS")
+        self.assertEqual(base_labels[f"{LUNG}: sequenziert"], f"eingeschlossene Fälle {LUNG}")
+        # the same germline definition as the overall row (of all sequenced cases, there also the WES case)
+        self.assertEqual(get(result, "Molekulare Befunde (sequenzierte Fälle)",
+                             "Keimbahnvariante berichtet (genomicSource germline)"), 3)
+        self.assertEqual(sum(cell("WGS oder lrWGS", group=g)[0] for g in dm.ENTITY_LABELS), 3)
+
+    def test_not_suppressed_in_the_series_and_in_every_output(self):
+        rows = entity_by_sequencing_rows()
+        result = run(rows)
+        new = [r for r in result["rows"] if r["section"] in (BY_LIBRARY, GERMLINE)]
+        self.assertEqual(len(new), len(dm.ENTITY_LABELS) * (len(dm.LIBRARIES) + 2 + 5))
+        self.assertFalse([v for r in new for v in r["values"].values() for f in ("value", "base") if isinstance(v[f], str)])
+        self.assertEqual(series(result, GERMLINE, f"{LUNG}: sequenziert", "2025-03"), 4)
+        self.assertEqual(series(result, BY_LIBRARY, f"{LUNG}: Panel", "2025-03", "LE-B"), 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "in.json")
+            with open(path, "w") as f:
+                json.dump([{"case": r.case, "site": r.site, "submittedAt": r.submitted_at, "content": r.content}
+                           for r in rows], f)
+            out = os.path.join(tmp, "matrix")
+            with contextlib.redirect_stderr(io.StringIO()):
+                dm.main([path, "--output", out, "--reference-date", "2026-11-01", "--xlsx"])
+            with zipfile.ZipFile(out + ".xlsx") as z:
+                xml = "".join(z.read(n).decode("utf-8") for n in z.namelist())
+            with open(out + ".csv", encoding="utf-8-sig") as f:
+                lines = f.read().splitlines()
+            with open(out + "_zeitreihe.csv", encoding="utf-8-sig") as f:
+                series_lines = f.read().splitlines()
+        for text in (BY_LIBRARY, GERMLINE, f"{LUNG}: WGS oder lrWGS, Keimbahnvariante berichtet (genomicSource germline)",
+                     f"sequenzierte Fälle {LUNG} mit WGS oder lrWGS"):
+            self.assertIn(f">{text}</t>", xml)
+        self.assertIn(f"Gesamt;{BY_LIBRARY};{LUNG}: WGS;Anzahl;2;eingeschlossene Fälle {LUNG};6;33,3", lines)
+        self.assertIn(f"LE-B (LE-A-ID);2025-03;{GERMLINE};{LUNG}: sequenziert;Anzahl;1;eingeschlossene Fälle {LUNG};1;100,0",
+                      series_lines)
+
+
 class PeriodSuppressionTests(unittest.TestCase):
 
     def test_period_selects_initial_and_submissions(self):
@@ -776,6 +878,14 @@ class PropertyTests(unittest.TestCase):
                         and r["item"].startswith(f"Kategorie {key}: ") and "von fälligen" not in r["item"]]
                 self.assertEqual(len(part), len(dm.FU_STATES))
                 self.assertEqual(sum(r["values"][dm.TOTAL]["value"] for r in part), part[0]["values"][dm.TOTAL]["base"])
+            # the libraryTypes of an entity group add up to its included cases
+            by_library = [r for r in result["rows"] if r["section"] == BY_LIBRARY]
+            for group in dm.ENTITY_LABELS:
+                part = [r for r in by_library if r["item"].startswith(f"{group}: ")]
+                for entity in result["entities"]:
+                    self.assertEqual(sum(r["values"][entity]["value"] for r in part), part[0]["values"][entity]["base"])
+            self.assertEqual(sum(r["values"][dm.TOTAL]["value"] for r in by_library),
+                             get(result, "Sequenzierung (libraryType", "WGS", field="base"))
             # every count of the total is the sum of the LE columns (before suppression), also per period
             les = result["entities"][1:]
             for r in result["rows"]:

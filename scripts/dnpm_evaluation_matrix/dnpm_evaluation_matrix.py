@@ -32,9 +32,13 @@ Output (<output> without extension):
                               no case keys either
   <output>.csv                long table LE | Abschnitt | Kategorie | Einheit | Wert | Bezug | Basis | Anteil
   <output>_zeitreihe.csv      long table LE | Zeitraum | Abschnitt | Kategorie | Einheit | Wert | Bezug | Basis | Anteil
-  <output>_rueckfragen.csv    cases to clarify with their LE (contains case keys of all LEs: only for the KDK);
-                              with --rueckfragen-per-le (recommended) instead one <output>_rueckfragen_<LE>.csv
-                              per LE and no file of all LEs
+By default no output contains a case key, TAN, episode or patient id: the plausibility checks are counted per LE
+(and period) in the section PROBLEMS_SECTION, no case list is written. Sites clarify their individual cases in their
+own systems. Only with --export-case-ids-with-issues (off by default, a deliberate opt-in):
+  <output>_faelle_mit_auffaelligkeiten_<LE>.csv  per LE its cases with issues: Prüfung (the categories of
+                              PROBLEMS_SECTION) | LE | Fall (case key) | Einreichung (tanC) | Detail; one file per LE
+                              and none of all LEs, each for that LE only, never passed on to anyone else. The JSON,
+                              CSVs and xlsx stay the same, without identifiers.
 No cell is suppressed: every count and statistic is exact, also below 5 (decision of the data holders, the
 oncology matrix is for the data nodes and the LE concerned, not for publication; the RD matrix is suppressed).
 The follow-up sections after the network's MTB follow-up SOP (FU_SECTIONS: category, due / current / overdue at
@@ -42,8 +46,8 @@ The follow-up sections after the network's MTB follow-up SOP (FU_SECTIONS: categ
 
 Example:
   python3 dnpm_evaluation_matrix.py export-datenkranz_2026-11-01_10-00-00.json \\
-    --from 2025-07-01 --until 2026-11-01 --reference-date 2026-11-01 --resolution month --rueckfragen-per-le \\
-    --xlsx --output onko-matrix
+    --from 2025-07-01 --until 2026-11-01 --reference-date 2026-11-01 --resolution month --xlsx \\
+    --output onko-matrix
 """
 
 import argparse
@@ -231,7 +235,7 @@ CONSENT_STATES = (CONSENT_VALID, CONSENT_INVALID) + tuple(f"nicht übermittelt: 
     + (REASON_OTHER, REASON_NONE)
 NOT_EXPORTED = object()     # reason of an input without the column reasonResearchConsentMissing
 
-# Problems to clarify with the LE, one entry per case (or submission)
+# Plausibility checks, counted per case (or submission) in PROBLEMS_SECTION
 P_GFK1_AFTER_SUBMISSION = "GFK1 nach dem Einreichungsdatum"
 P_GFK2_AFTER_SUBMISSION = "GFK2 (MTB) nach dem Einreichungsdatum"
 P_GFK2_BEFORE_GFK1 = "GFK2 vor GFK1"
@@ -254,11 +258,12 @@ P_MILESTONE_BEFORE_GFK1 = "Meilenstein vor GFK1 (Zeitstrahl)"
 PROBLEMS = (P_GFK1_AFTER_SUBMISSION, P_GFK2_AFTER_SUBMISSION, P_GFK2_BEFORE_GFK1, P_SHORT_MEDICAL, P_DIAGNOSIS_AFTER_GFK1,
             P_BEFORE_BIRTH, P_BEFORE_CONSENT, P_AGE, P_THERAPY_BEFORE_GFK2, P_DEATH, P_STUDY_FLAG, P_TNM, P_INCLUSION,
             P_NO_GDC, P_JUSTIFICATION, P_MILESTONE_BEFORE_GFK1, P_NOT_CONVERTED, P_WITHOUT_INITIAL, P_UNREADABLE)
+PROBLEMS_SECTION = "Plausibilitätsprüfungen (Anzahl Fälle)"   # "Rückfragen an LE (…)" in results before 12/2026
 STALE = "stale"     # losses: non-convertible submissions of an evaluated episode
 NO_GFK1 = "ohne GFK1: Fälle"    # losses: cases not readable for want of metaData.molecularBoardDecisionDate
 LOSSES = (P_NOT_CONVERTED, P_WITHOUT_INITIAL, P_UNREADABLE, STALE, NO_GFK1)
 
-SAME_DAY = "davon GFK2 am Tag der GFK1 (0 Tage, nicht in Mittelwert, Median und Quartilen; Rückfrage)"
+SAME_DAY = "davon GFK2 am Tag der GFK1 (0 Tage, nicht in Mittelwert, Median und Quartilen; Plausibilitätsprüfung)"
 
 # Process timeline: milestones in days relative to GFK1 (label, must lie after GFK1)
 TIMELINE = "Zeitstrahl: Tage relativ zur GFK1"
@@ -1344,11 +1349,11 @@ def matrix_rows(cases, subs, losses, problem_counts, reference_date):
         count(s, "Dauer berechenbar", lambda e: getattr(e, attr) is not None)
         if attr in ("medical_days", "documentary_days"):
             count(s, "nicht berechenbar: noch keine GFK2", lambda e: not e.has_gfk2)
-            count(s, "nicht berechenbar: unmögliches Datum (siehe Rückfragen)", lambda e: e.has_gfk2 and e.impossible)
+            count(s, "nicht berechenbar: unmögliches Datum (siehe Plausibilitätsprüfungen)", lambda e: e.has_gfk2 and e.impossible)
         values = [getattr(e, attr) for e in cases if getattr(e, attr) is not None]
         if attr == "medical_days":
             # GFK2 on the day of GFK1 is no processing time (sequencing and evaluation lie between): counted apart,
-            # not in the statistics, and clarified with the LE (P_SHORT_MEDICAL)
+            # not in the statistics, and counted as implausibly short (P_SHORT_MEDICAL)
             count(s, SAME_DAY, lambda e: e.medical_days == 0)
             values = [d for d in values if d != 0]
         stats(s, "", values, DAYS)
@@ -1566,7 +1571,7 @@ def matrix_rows(cases, subs, losses, problem_counts, reference_date):
         for name in names:
             count(s, name, lambda x: filled(x.get(name)), of, base_label)
 
-    s = "Rückfragen an LE (Anzahl, Einzelfälle siehe Rückfragen)"
+    s = PROBLEMS_SECTION
     for problem in PROBLEMS:
         add(s, problem, problem_counts.get(problem, 0))
 
@@ -1584,21 +1589,21 @@ def cell_values(row):
 # Main
 # ---------------------------------------------------------------------------------------------
 
-def run(rows, failures, start, end, reference_date, min_medical_days=14, resolution=MONTH, cutoff=None):
+def run(rows, failures, start, end, reference_date, min_medical_days=14, resolution=MONTH, cutoff=None, issues=None):
     """
-    The matrix with its time series, from the submissions (SubmissionRow) and failures of the export; the
-    result's "problems" (case keys of all LEs) are for the Rückfragen files only, not for the JSON
+    The matrix with its time series, from the submissions (SubmissionRow) and failures of the export; issues, a list:
+    receives the cases with issues ({le, problem, case, tan, detail}), never part of the result
     """
     rows, failures = list(rows), list(failures)    # read twice: an iterator would be empty the second time
     return run_passes(lambda label: iter(rows), lambda: failures, start, end, reference_date, min_medical_days,
-                      resolution, cutoff)
+                      resolution, cutoff, issues)
 
 
-def run_file(source, start, end, reference_date, min_medical_days=14, resolution=MONTH, cutoff=None):
+def run_file(source, start, end, reference_date, min_medical_days=14, resolution=MONTH, cutoff=None, issues=None):
     """run on an InputFile, read in two passes so that only the submissions of unfinished cases are in memory"""
     labels = {1: "Durchgang 1/2 (Übersicht)", 2: "Durchgang 2/2 (Auswertung)"}
     return run_passes(lambda n: source.rows(labels[n]), lambda: source.failures, start, end, reference_date,
-                      min_medical_days, resolution, cutoff)
+                      min_medical_days, resolution, cutoff, issues)
 
 
 CASE_ROW, TEST_ROW, UNREADABLE_ROW = "case", "test", "unreadable"
@@ -1617,7 +1622,7 @@ def row_kind(row):
 
 
 def run_passes(read_rows, read_failures, start, end, reference_date, min_medical_days=14, resolution=MONTH,
-               cutoff=None):
+               cutoff=None, issues=None):
     """
     run, with the submissions read twice (read_rows(1), read_rows(2) give them in the same order), the failures
     after the first time (read_failures()). The first pass counts the submissions of each case and keeps the
@@ -1689,7 +1694,7 @@ def run_passes(read_rows, read_failures, start, end, reference_date, min_medical
                     if initial_date is None:
                         raise ValueError("Erstmeldung ohne lesbares Datum")
                     e = evaluate_case(case, reference_date, min_medical_days)
-                except Exception as error:     # a case that can't be read is clarified with its LE, the run goes on
+                except Exception as error:     # a case that can't be read is counted (P_UNREADABLE), the run goes on
                     problem(problems, case.le, P_UNREADABLE, case.key, dig(case.latest, "metaData", "tanC"),
                             repr(error)[:300], initial_date)
                     if initial_date and parse_date(dig(case.latest, "metaData", "molecularBoardDecisionDate")) is None:
@@ -1755,7 +1760,7 @@ def run_passes(read_rows, read_failures, start, end, reference_date, min_medical
         def ok(x_le, x_period):
             return (le == TOTAL or x_le == le) and (period == WHOLE or x_period == period)
 
-        # Rückfragen counted in cases (submissions for P_NOT_CONVERTED): a case with two problems of a kind counts once
+        # plausibility checks counted in cases (submissions for P_NOT_CONVERTED): a case with two problems of a kind counts once
         distinct = {(p["problem"], p["case"], p["tan"] if p["problem"] == P_NOT_CONVERTED else None)
                     for p in problems if ok(p["le"], p["period"])}
         counts = Counter(kind for kind, _, _ in distinct)
@@ -1820,7 +1825,7 @@ def run_passes(read_rows, read_failures, start, end, reference_date, min_medical
         "letzte Therapieboard zum Zeitpunkt der Einreichung; frühere MTBs davor sind nicht sichtbar.",
         "lastContactDate: das DIP-Mapping lässt followUp weg, wenn das letzte Follow-up 'lost to follow-up' ist; die "
         "Zeilen zu lastContactDate zählen nur früher verlorene Patienten, deren Kontakt wieder aufgenommen wurde.",
-        f"Medizinische Bearbeitungsdauer unter {min_medical_days} Tagen wird als unplausibel kurz zurückgefragt.",
+        f"Medizinische Bearbeitungsdauer unter {min_medical_days} Tagen zählt als unplausibel kurz (Plausibilitätsprüfungen).",
         FU_NOTE + f" Stichtag {reference_date.isoformat()}: Kategorie 1 (eine Empfehlung begonnen) und 2 (Therapie- oder "
         f"Studienempfehlung, nicht begonnen) alle 3 Monate, Kategorie 3 (keine Empfehlung) und Kategorie 2 ab "
         f"{FU_NOT_STARTED_MONTHS} Monaten nach GFK2 alle 12 Monate. Fällig ist ein Follow-up ab einem Intervall nach der "
@@ -1834,19 +1839,21 @@ def run_passes(read_rows, read_failures, start, end, reference_date, min_medical
         "mainDiagnosis.date; GFK2 (MTB) wie oben; Erstmeldung beim KDK: Datum der Erstmeldung; Beginn empfohlene "
         "Therapie: frühester therapyStartDate einer begonnenen Empfehlung; Erstes Follow-up: frühestes "
         "followUpOds[].followUpDate über alle Einreichungen. Monatsangaben (YYYY-MM) zählen als 15. des Monats. "
-        "Meilensteine nach der GFK1 mit Datum davor zählen als unplausibel, nicht in den Quartilen (Rückfrage). "
+        "Meilensteine nach der GFK1 mit Datum davor zählen als unplausibel, nicht in den Quartilen (Plausibilitätsprüfungen). "
         f"'{NO_GFK1}': nicht auswertbare Fälle ohne metaData.molecularBoardDecisionDate.",
         "LE: Standort des Exports, sonst metaData.submission.submitterId. LEs: " + ", ".join(labels[le] for le in les) + ".",
     ]
     if start or end:
-        notes.append(f"Fälle mit Erstmeldung, Einreichungen und Rückfragen vom {start or '…'} bis vor dem {end or '…'}.")
+        notes.append(f"Fälle mit Erstmeldung, Einreichungen und Plausibilitätsprüfungen vom {start or '…'} bis vor dem {end or '…'}.")
     if cutoff:
         notes.append(f"Datenstand {cutoff.isoformat()}: spätere Einreichungen (metaData.submission.date) nicht berücksichtigt.")
     if not reasons_exported:
         notes.append("Der Export enthält keine Spalte reasonResearchConsentMissing: Gründe fehlender Einwilligung nur "
                      "aus noScopeJustification, die das DIP-Mapping nicht befüllt.")
     if unreadable_rows:
-        notes.append(f"{len(unreadable_rows)} Einreichungen ohne lesbare metaData.submission (Rückfrage 'Fall nicht auswertbar').")
+        notes.append(f"{len(unreadable_rows)} Einreichungen ohne lesbare metaData.submission (Plausibilitätsprüfung 'Fall nicht auswertbar').")
+    if issues is not None:
+        issues.extend({k: v for k, v in p.items() if k != "period"} for p in problems)
 
     return {
         "title": f"AUSWERTUNG MTB {period}",
@@ -1856,13 +1863,11 @@ def run_passes(read_rows, read_failures, start, end, reference_date, min_medical
         "entities": entities,
         "labels": {TOTAL: TOTAL, **labels},
         "rows": result_rows,
-        "problems": sorted(({k: v for k, v in p.items() if k != "period"} for p in problems),
-                           key=lambda p: (p["le"], PROBLEMS.index(p["problem"]), str(p["case"]))),
         "notes": notes,
         "time_series": {"resolution": resolution, "periods": periods,
                         "rows": series_rows},
         # not suppressed, as the matrix; it counts every episode with a dated initial submission, also a case the
-        # matrix can't read (Rückfrage)
+        # matrix can't read (P_UNREADABLE)
         "data_quality": quality_section(quality, entities, {TOTAL: TOTAL, **labels}),
     }
 
@@ -1871,7 +1876,7 @@ def quality_section(quality, entities, labels):
     section = quality.section(entities=entities, labels=labels)
     section["notes"].append(
         "Abweichung von der Matrix: der Abschnitt zählt jede Episode mit datierter Erstmeldung, auch Fälle, die die Matrix "
-        "als nicht auswertbar zurückfragt; seine Fallzahl kann daher über der der Matrix liegen.")
+        "als nicht auswertbar zählt; seine Fallzahl kann daher über der der Matrix liegen.")
     return section
 
 
@@ -1906,31 +1911,16 @@ def write_series_csv(path, result, delimiter=";"):
                                      fmt(v["percent"], delimiter)])
 
 
-def write_problems_csv(path, problems, labels, delimiter=";"):
-    with open(path, "w", encoding="utf-8-sig", newline="") as f:
-        writer = csv.writer(f, delimiter=delimiter)
-        writer.writerow(["LE", "Problem", "Fall", "Einreichung (tanC)", "Detail"])
-        for p in problems:
-            writer.writerow([labels.get(p["le"], p["le"]), p["problem"], p["case"], p["tan"] or "", p["detail"]])
+CASE_FILE = "_faelle_mit_auffaelligkeiten_"
+CASE_FILE_NOTICE = ("--export-case-ids-with-issues: case identifiers in {}; each file holds the cases of its LE only, "
+                    "for that LE alone: do not pass it on to anyone else")
 
 
-def write_rueckfragen(output, result, delimiter=";", per_le=False):
-    """The Rückfragen: <output>_rueckfragen.csv of all LEs, or per_le only <output>_rueckfragen_<LE>.csv per LE (each
-    LE gets only its own case keys). Returns the paths written"""
-    if not per_le:
-        write_problems_csv(f"{output}_rueckfragen.csv", result["problems"], result["labels"], delimiter)
-        return [f"{output}_rueckfragen.csv"]
-    paths = per_le_paths(output, result["entities"][1:])
-    for le, path in paths.items():
-        write_problems_csv(path, [p for p in result["problems"] if p["le"] == le], result["labels"], delimiter)
-    return list(paths.values())
-
-
-def per_le_paths(output, les):
-    """{LE: <output>_rueckfragen_<LE>.csv}, the LE with characters other than letters, digits, . _ - as _; refuses
-    two LEs with the same file (also differing only in case, as on macOS and Windows): one would get the other's
-    case keys"""
-    paths = {le: f"{output}_rueckfragen_{re.sub(r'[^A-Za-z0-9._-]', '_', str(le))}.csv" for le in les}
+def case_file_paths(output, les):
+    """{LE: <output>_faelle_mit_auffaelligkeiten_<LE>.csv}, the LE with characters other than letters, digits, . _ -
+    as _; refuses two LEs with the same file (also differing only in case, as on macOS and Windows): one would get the
+    other's cases"""
+    paths = {le: f"{output}{CASE_FILE}{re.sub(r'[^A-Za-z0-9._-]', '_', str(le))}.csv" for le in les}
     seen = {}
     for le, path in paths.items():
         other = seen.setdefault(path.lower(), le)
@@ -1939,17 +1929,40 @@ def per_le_paths(output, les):
     return paths
 
 
-def write_outputs(output, result, delimiter=";", per_le=False, xlsx=False):
-    """The JSON, the CSVs, the workbook (xlsx) and the Rückfragen of a result, as main writes them; the JSON and the
-    workbook without the Rückfragen (case keys). Returns the paths"""
+def write_case_files(paths, issues, labels, delimiter=";"):
+    """The cases with issues, each LE's in its own file (paths: case_file_paths), with the identifiers to find them"""
+    issues = sorted(issues, key=lambda p: (PROBLEMS.index(p["problem"]), str(p["case"]), str(p["tan"])))
+    for le, path in paths.items():
+        with open(path, "w", encoding="utf-8-sig", newline="") as f:
+            writer = csv.writer(f, delimiter=delimiter)
+            writer.writerow(["Prüfung", "LE", "Fall", "Einreichung (tanC)", "Detail"])
+            for p in issues:
+                if p["le"] == le:
+                    writer.writerow([p["problem"], labels.get(le, le), p["case"], p["tan"] or "", p["detail"]])
+
+
+def write_outputs(output, result, delimiter=";", xlsx=False, issues=None):
+    """The JSON, the CSVs and the workbook (xlsx) of a result, as main writes them, and with issues (the cases with
+    issues of run, --export-case-ids-with-issues) the case files per LE. Returns the paths"""
+    cases = None if issues is None else case_file_paths(
+        output, list(dict.fromkeys(result["entities"][1:] + [p["le"] for p in issues])))
     with open(f"{output}.json", "w", encoding="utf-8") as f:
-        json.dump({k: v for k, v in result.items() if k != "problems"}, f, ensure_ascii=False, indent=1)
+        json.dump(result, f, ensure_ascii=False, indent=1)
     write_csv(f"{output}.csv", result, delimiter)
     write_series_csv(f"{output}_zeitreihe.csv", result, delimiter)
     if xlsx:
         result_xlsx.write_result(f"{output}.xlsx", result)
+    if cases is not None:
+        write_case_files(cases, issues, result["labels"], delimiter)
     return ([f"{output}.json", f"{output}.csv", f"{output}_zeitreihe.csv"] + [f"{output}.xlsx"] * xlsx
-            + write_rueckfragen(output, result, delimiter, per_le))
+            + list((cases or {}).values()))
+
+
+IGNORED_RUECKFRAGEN = ("--rueckfragen-per-le has no effect any more: no case lists (Rückfragen) are written; use "
+                       "--export-case-ids-with-issues if case lists are really needed")
+EXPORT_HELP = ("also write the cases with issues (plausibility checks) with their case identifiers, one file per LE "
+               "{}_faelle_mit_auffaelligkeiten_<LE>.csv and none of all LEs, each for that LE only; off by default, never "
+               "in the JSON, CSVs or xlsx")
 
 
 def main(argv=None):
@@ -1964,31 +1977,34 @@ def main(argv=None):
                              "the export (default: --cutoff, else today)")
     parser.add_argument("--resolution", choices=(MONTH, QUARTER), default=MONTH, help="of the time series (default: %(default)s)")
     parser.add_argument("--min-medical-days", type=int, default=14,
-                        help="shorter durations from GFK1 to GFK2 are listed for clarification (default: %(default)s)")
+                        help="shorter durations from GFK1 to GFK2 count as implausibly short (default: %(default)s)")
     parser.add_argument("--delimiter", default=";", help="CSV delimiter (default: %(default)s, for Excel with German locale)")
     parser.add_argument("--output", default="dnpm-evaluation-matrix", help="output path without extension (default: %(default)s)")
-    parser.add_argument("--rueckfragen-per-le", action="store_true",
-                        help="write the Rückfragen only per LE, <output>_rueckfragen_<LE>.csv, not the file of all LEs "
-                             "(recommended: hand each LE only its own cases)")
     parser.add_argument("--xlsx", action="store_true",
-                        help="also write <output>.xlsx (matrix as counts, bases and shares, data quality, notes; no "
-                             "Rückfragen), without a template")
+                        help="also write <output>.xlsx (matrix as counts, bases and shares, data quality, notes), without "
+                             "a template")
+    parser.add_argument("--export-case-ids-with-issues", action="store_true", help=EXPORT_HELP.format("<output>"))
+    parser.add_argument("--rueckfragen-per-le", action="store_true", help=argparse.SUPPRESS)    # earlier option, ignored
     args = parser.parse_args(argv)
+    if args.rueckfragen_per_le:
+        print(IGNORED_RUECKFRAGEN, file=sys.stderr)
     if args.start and args.end and args.start >= args.end:
         parser.error("--from must be before --until")
     args.reference_date = args.reference_date or args.cutoff or date.today()
     if args.cutoff and args.reference_date > args.cutoff:
         parser.error("--reference-date must not be after --cutoff")
 
+    issues = [] if args.export_case_ids_with_issues else None
     result = run_file(InputFile(args.input, progress=True), args.start, args.end, args.reference_date,
-                      args.min_medical_days, args.resolution, args.cutoff)
+                      args.min_medical_days, args.resolution, args.cutoff, issues)
 
-    written = write_outputs(args.output, result, args.delimiter, args.rueckfragen_per_le, args.xlsx)
+    written = write_outputs(args.output, result, args.delimiter, args.xlsx, issues)
 
     for note in result["notes"]:
         print(note, file=sys.stderr)
-    print(f"Rückfragen an LEs: siehe {args.output}_rueckfragen*.csv", file=sys.stderr)
-    print("Written: " + ", ".join(written), file=sys.stderr)
+    print("Written: " + ", ".join(p for p in written if CASE_FILE not in p), file=sys.stderr)
+    if issues is not None:
+        print(CASE_FILE_NOTICE.format(", ".join(p for p in written if CASE_FILE in p)), file=sys.stderr)
 
 
 if __name__ == "__main__":

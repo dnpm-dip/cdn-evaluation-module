@@ -603,7 +603,7 @@ def run(rows, failures, start, end, reference_date, min_cell=5, resolution=MONTH
         initial_date = rdm.submission_date(case.initial)
         dates.append(initial_date)
         try:
-            # the cases to clarify are those of the matrix, none are added here (min_medical_days)
+            # the plausibility checks are those of the matrix, none are added here (min_medical_days)
             e = rdm.evaluate_case(case, reference_date, 0)
         except (KeyError, TypeError, ValueError):
             unreadable[(case.le, period_of(initial_date, resolution))] += 1
@@ -651,7 +651,7 @@ def run(rows, failures, start, end, reference_date, min_cell=5, resolution=MONTH
     first = start or min(dates, default=None)
     last = end - timedelta(days=1) if end else max(dates, default=None)
     periods = periods_between(first, last, resolution) if first and last else []
-    # the LEs of the matrix (it lists every LE with a case or a submission to clarify, whatever its
+    # the LEs of the matrix (it lists every LE with a case or a plausibility check, whatever its
     # date), and those that only have submissions in this block, e.g. tests
     les = sorted({f.e.le for f in facts} | {le for le, _ in unreadable} | {le for le, _, _ in without_initial}
                  | {str(site or "?") for site, _ in failures} | {le for le, _, _ in events})
@@ -742,7 +742,7 @@ def run(rows, failures, start, end, reference_date, min_cell=5, resolution=MONTH
         "GFK2-Meldung' eine Einreichung vom Typ followup ab der Einreichung, die die GFK2 erstmals meldet (laut "
         "Spezifikation enthält eine Folgemeldung die Follow-up-Daten). Dauer: von der GFK2 bis zum frühesten "
         "followUpDate ab der GFK2 über alle Einreichungen des Falls, ersatzweise bis zum Datum der ersten Folgemeldung "
-        "ab der GFK2-Meldung; ohne Fälle mit unmöglichem Datum (siehe Rückfragen der Matrix).",
+        "ab der GFK2-Meldung; ohne Fälle mit unmöglichem Datum (siehe Plausibilitätsprüfungen der Matrix).",
         "Follow-up-Anteile und Dauern nach dem Zeitraum der Erstmeldung sind zwischen den Zeiträumen nicht "
         "vergleichbar: junge Zeiträume enthalten erst die frühen Follow-ups, ihr Anteil liegt niedriger und ihr "
         "Median kürzer, auch bei gleichem Verlauf. "

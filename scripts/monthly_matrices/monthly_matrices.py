@@ -17,8 +17,8 @@ Oncology: not suppressed (decision of the data holders), every value exact; the 
 series by the same periods.
 
 Standard library only, so it runs where the export is (PRO). With --xlsx every result is also written as
-workbook (<kind>_<period>.xlsx: matrix as counts, bases and shares, the data-quality section, notes; never the
-Rückfragen), by the scripts themselves and without a template. fill_monthly.py next to this script remains for
+workbook (<kind>_<period>.xlsx: matrix as counts, bases and shares, the data-quality section, notes), by the
+scripts themselves and without a template. fill_monthly.py next to this script remains for
 filling a styled template from the results (needs openpyxl, outside of PRO).
 
 Every result carries the data-quality queries of data_quality_mvh.py for its use case and period under
@@ -26,18 +26,22 @@ Every result carries the data-quality queries of data_quality_mvh.py for its use
 
 The export is parsed once for RD and oncology and written as the respective script writes it (<period> = YYYY-Qn or YYYY-MM, the
 total matrix as <period> = gesamt):
-  <output-dir>/rd/rd_<period>.json, .csv, _rueckfragen.csv, with --xlsx .xlsx
-  <output-dir>/dnpm/dnpm_<period>.json, .csv, _zeitreihe.csv, _rueckfragen.csv, with --xlsx .xlsx
-with --rueckfragen-per-le (recommended) instead of _rueckfragen.csv one _rueckfragen_<LE>.csv per LE, and the RD
-JSON (so the xlsx) without the Rückfragen. RD: small counts are suppressed only in the rows derived from the
-diagnosis codes (rd.CODE_SECTIONS: Orphacode, the disease groups, "Diagnose ohne Erkrankungsgruppe"), every other
-number exact, also Gesamt and the diagnosis status.
-The Rückfragen contain case keys: only for the respective LEs. The RD JSON contains them as well
-(as written by rd_evaluation_matrix.py, unless --rueckfragen-per-le), the oncology JSON doesn't.
+  <output-dir>/rd/rd_<period>.json, .csv, with --xlsx .xlsx
+  <output-dir>/dnpm/dnpm_<period>.json, .csv, _zeitreihe.csv, with --xlsx .xlsx
+RD: small counts are suppressed only in the rows derived from the diagnosis codes (rd.CODE_SECTIONS: Orphacode, the
+disease groups, "Diagnose ohne Erkrankungsgruppe"), every other number exact, also Gesamt and the diagnosis status.
+By default no file contains a case key, TAN, episode or patient id: the plausibility checks are counts per LE
+(section "Plausibilitätsprüfungen (Anzahl Fälle)"), no case list is written. Sites clarify their individual cases in
+their own systems. Only with --export-case-ids-with-issues (off by default, a deliberate opt-in) the cases with issues
+of each result are written with their identifiers, one file per LE and none of all LEs, each for that LE only:
+  <output-dir>/rd/rd_<period>_faelle_mit_auffaelligkeiten_<LE>.csv
+  <output-dir>/dnpm/dnpm_<period>_faelle_mit_auffaelligkeiten_<LE>.csv
+(columns as rd_evaluation_matrix.py writes them); the other files stay the same. --rueckfragen-per-le of earlier
+versions is accepted and ignored: it doesn't switch the case files on.
 
 Examples (all quarters of the export and their total; oncology per month July 2025 to October 2026):
   python3 monthly_matrices.py export-datenkranz_2026-11-01_10-00-00.json \\
-    --orphanet en_product7.xml --reference-date 2026-11-01 --rueckfragen-per-le --xlsx --output-dir quarterly
+    --orphanet en_product7.xml --reference-date 2026-11-01 --xlsx --output-dir quarterly
   python3 monthly_matrices.py export-datenkranz_2026-11-01_10-00-00.json --matrix dnpm --period month \\
     --from 2025-07 --until 2026-11 --reference-date 2026-11-01 --output-dir monthly
   uv run fill_monthly.py quarterly      # only for a styled template instead of --xlsx
@@ -123,8 +127,9 @@ def dnpm_initial_dates(rows, cutoff=None):
 
 def earlier_files(out_dir, kind, replace):
     """The files of an earlier run in the output directory of a kind (rd, dnpm); refused unless --replace: an old
-    period's JSON with the Rückfragen of all LEs would otherwise go into the xlsx with the new ones (fill_monthly.py
-    takes every <kind>_<period>.json), and old _rueckfragen.csv of all LEs would stay beside them"""
+    period's JSON would otherwise go into the xlsx with the new ones (fill_monthly.py takes every
+    <kind>_<period>.json), and case lists (_faelle_mit_auffaelligkeiten_*.csv, the _rueckfragen*.csv of versions before
+    12/2026) would stay beside them; --replace deletes every <kind>_* file, these included"""
     old = sorted(f for f in os.listdir(out_dir) if f.startswith(f"{kind}_")) if os.path.isdir(out_dir) else []
     if old and not replace:
         raise SystemExit(f"{out_dir} has files of an earlier run ({', '.join(old[:3])}{', …' if len(old) > 3 else ''}); "
@@ -155,17 +160,21 @@ def read_input(path):
 
 
 def rd_results(source, args):
-    """The RD total matrix and the period matrices, each suppressed on its own: [(name, result)] (empty without
-    cases); source: the RD rows and failures"""
+    """The RD total matrix and the period matrices, each suppressed on its own: [(name, result, cases with issues or
+    None)] (empty without cases); source: the RD rows and failures"""
     rows, failures = source
     heads = rd.load_linearisation(args.orphanet) if args.orphanet else None
     periods_ = periods_of(rd_initial_dates(rows), args)
     if not periods_:
         return []
     ranges = [(start, next_period(start, args.period)) for start in periods_]
+    issues = [] if args.export_case_ids_with_issues else None
     total, parts = rd.run_joint(rows, failures, heads, ranges, args.reference_date, args.min_cell, args.min_medical_days,
-                                args.suppress_scope, args.follow_up_months, start=ranges[0][0], end=ranges[-1][1])
-    return [(TOTAL_LABEL, total)] + [(label(start, args.period), r) for start, r in zip(periods_, parts)]
+                                args.suppress_scope, args.follow_up_months, start=ranges[0][0], end=ranges[-1][1],
+                                issues=issues)
+    found = issues or [None] * (len(parts) + 1)
+    return ([(TOTAL_LABEL, total, found[0])]
+            + [(label(start, args.period), r, i) for start, r, i in zip(periods_, parts, found[1:])])
 
 
 def write_rd(results, args):
@@ -174,14 +183,22 @@ def write_rd(results, args):
     prepare_dir(out_dir, RD, args.replace)
     written = []
     try:
-        for name, result in results:
+        for name, result, issues in results:
             output = os.path.join(out_dir, f"{RD}_{name}")
-            written += rd.write_outputs(output, result, args.delimiter, args.rueckfragen_per_le, args.xlsx)
+            written += rd.write_outputs(output, result, args.delimiter, args.xlsx, issues)
             print(f"RD   {name}: {output}.json ({cases(result)} Fälle)", file=sys.stderr)
     except BaseException:
         rd.remove_files(written)
         raise
+    case_files_notice(written)
     return len(results) - 1 if results else 0
+
+
+def case_files_notice(written):
+    """The line on stderr naming the case files of --export-case-ids-with-issues"""
+    files = [p for p in written if rd.CASE_FILE in os.path.basename(p)]
+    if files:
+        print(rd.CASE_FILE_NOTICE.format(", ".join(files)), file=sys.stderr)
 
 
 def run_dnpm(source, args):
@@ -196,12 +213,16 @@ def run_dnpm(source, args):
         return 0
     resolution = dnpm.MONTH if args.period == MONTH else dnpm.QUARTER
     ranges = [(start, next_period(start, args.period)) for start in periods_]
+    written = []
     for name, (start, end) in [(TOTAL_LABEL, (ranges[0][0], ranges[-1][1]))] + [(label(s, args.period), (s, e)) for s, e in ranges]:
         output = os.path.join(out_dir, f"{DNPM}_{name}")
-        result = dnpm.run(rows, failures, start, end, reference_date, args.min_medical_days, resolution, args.cutoff)
-        # as dnpm_evaluation_matrix.main writes it: the JSON and the workbook without the case keys of the Rückfragen
-        dnpm.write_outputs(output, result, args.delimiter, args.rueckfragen_per_le, args.xlsx)
+        issues = [] if args.export_case_ids_with_issues else None
+        result = dnpm.run(rows, failures, start, end, reference_date, args.min_medical_days, resolution, args.cutoff,
+                          issues)
+        # as dnpm_evaluation_matrix.main writes it
+        written += dnpm.write_outputs(output, result, args.delimiter, args.xlsx, issues)
         print(f"DNPM {name}: {output}.json ({cases(result)} Fälle)", file=sys.stderr)
+    case_files_notice(written)
     return len(periods_)
 
 
@@ -235,21 +256,24 @@ def main(argv=None):
                         help="RD: small counts are suppressed only in the rows derived from the diagnosis codes (the only "
                              "scope; default: %(default)s)")
     parser.add_argument("--min-medical-days", type=int, default=14,
-                        help="shorter GFK1-GFK2 durations are listed for clarification (default: %(default)s)")
+                        help="shorter GFK1-GFK2 durations count as implausibly short (default: %(default)s)")
     parser.add_argument("--follow-up-months", type=int, default=rd.FU_MONTHS,
                         help="RD: follow-up interval after GFK2 (oncology: the intervals of the follow-up SOP) "
                              "(default: %(default)s)")
     parser.add_argument("--delimiter", default=";", help="CSV delimiter (default: %(default)s)")
-    parser.add_argument("--rueckfragen-per-le", action="store_true",
-                        help="the Rückfragen only per LE (<period>_rueckfragen_<LE>.csv), no file of all LEs, and none in "
-                             "the RD JSON; recommended")
     parser.add_argument("--xlsx", action="store_true",
                         help="also one workbook per result (<kind>_<period>.xlsx: matrix as counts, bases and shares, data "
-                             "quality, notes; never the Rückfragen), without a template")
+                             "quality, notes), without a template")
+    parser.add_argument("--export-case-ids-with-issues", action="store_true",
+                        help=rd.EXPORT_HELP.format("<kind>_<period>") + " (the total and every period)")
+    parser.add_argument("--rueckfragen-per-le", action="store_true", help=argparse.SUPPRESS)    # earlier option, ignored
     parser.add_argument("--output-dir", default="monthly", help="default: %(default)s")
     parser.add_argument("--replace", action="store_true",
-                        help="delete the rd_*/dnpm_* files of an earlier run in --output-dir first (else refused)")
+                        help="delete the rd_*/dnpm_* files of an earlier run in --output-dir first, case files included "
+                             "(else refused)")
     args = parser.parse_args(argv)
+    if args.rueckfragen_per_le:
+        print(rd.IGNORED_RUECKFRAGEN, file=sys.stderr)
     if args.start and args.end and args.start >= args.end:
         parser.error("--from must be before --until")
     if args.cutoff and args.reference_date and args.reference_date > args.cutoff:

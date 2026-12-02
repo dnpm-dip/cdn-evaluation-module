@@ -5,7 +5,7 @@ developing dashboards on the output of dnpm_evaluation_matrix.py. All data are r
 LE-A, LE-B, ..., patients p00001, ...; no value stems from real cases. The fields are those the DIP
 mapping (bfarm-schema-dto-model oncology 1.0.7) writes; a few cases carry deliberate errors (impossible
 dates, unconvertible submissions, episodes without initial submission, a first follow-up dated before GFK1)
-so the Rückfragen aren't empty. The dates follow the care process (diagnosis, MV consent, GFK1, GFK2,
+so the plausibility checks aren't empty. The dates follow the care process (diagnosis, MV consent, GFK1, GFK2,
 initial submission; therapy start and follow-ups after GFK2), so the Zeitstrahl relative to GFK1 is
 plausible: consent and diagnosis before GFK1, all other milestones after it.
 

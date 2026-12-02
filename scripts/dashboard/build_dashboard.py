@@ -59,6 +59,16 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 TEMPLATE = HERE / "template.html"
 TOTAL = "Gesamt"
+# the counts of the plausibility checks: no distribution, no key figure; "Rückfragen an LE (…)" in results before 12/2026
+CHECK_SECTIONS = ("Plausibilitätsprüfungen", "Rückfragen")
+# case lists with case identifiers (--export-case-ids-with-issues; the Rückfragen of versions before 12/2026): refused
+CASE_LIST_NAME = re.compile(r"_(faelle_mit_auffaelligkeiten|rueckfragen)(_|\.)", re.I)
+CASE_LIST_COLUMNS = {"Fall", "Einreichung (tanC)"}
+
+
+def refuse_case_list(path, columns=()):
+    if CASE_LIST_NAME.search(path.name) or CASE_LIST_COLUMNS & set(columns or ()):
+        raise SystemExit(f"{path}: a case list with case identifiers, for its LE only; the dashboard never reads it")
 
 # ===================================================================== third-party files (pinned)
 VENDOR_PINS = {
@@ -251,7 +261,7 @@ def facets(rows, nr):
     for r in rows:
         per.setdefault(r["section"], []).append(r)
     for section, rs in per.items():
-        if re.match(r"^Rückfragen", section):
+        if section.startswith(CHECK_SECTIONS):
             continue
         cand = [r for r in rs if r["unit"] == "Anzahl" and r["base_label"] and "Mehrfachnennung" not in r["item"] + section
                 and not section.startswith("Füllgrad")]
@@ -350,6 +360,7 @@ def read_time_series(path, labels_back, main_values):
             first = f.readline()
             f.seek(0)
             reader = csv.DictReader(f, delimiter=";" if first.count(";") >= first.count(",") else ",")
+            refuse_case_list(path, reader.fieldnames)
             col = {k: next((n for n in names if n in (reader.fieldnames or [])), None) for k, names in CSV_COLUMNS.items()}
             if not all(col[k] for k in ("le", "period", "block", "item", "value")):
                 raise SystemExit(f"{path}: unknown CSV columns {reader.fieldnames}")
@@ -976,7 +987,7 @@ FROM {src} w JOIN kennzahl k ON k.zeile = w.zeile""")
         if not cfg["kern"]:
             seen = set()
             for r in rows:
-                if (r["section"] not in seen and r is not cases_r and r["unit"] == "Anzahl" and r["base_label"] and not r["section"].startswith("Rückfragen")
+                if (r["section"] not in seen and r is not cases_r and r["unit"] == "Anzahl" and r["base_label"] and not r["section"].startswith(CHECK_SECTIONS)
                         and isinstance(r["values"].get(TOTAL, {}).get("percent"), (int, float))):
                     seen.add(r["section"])
                     kern.append({"k": f"k{len(kern) + 1}", "t": r["item"] if len(r["item"]) <= 40 else r["item"][:39] + "…", "gfk": False, "zeile": nr[r["key"]]})
@@ -1162,6 +1173,8 @@ def main(argv=None):
     ap.add_argument("--offline", action="store_true", help="never download; the files must be in --vendor")
     ap.add_argument("--template", type=Path, default=TEMPLATE, help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
+    for path in [parse_source(a)[2] for a in args.sources] + args.time_series:
+        refuse_case_list(path)
 
     parsed = [(name, date, path, read_json(path)) for name, date, path in map(parse_source, args.sources)]
     mode = args.mode or ("datenkranz" if not any(is_matrix(d) for *_, d in parsed) else None)

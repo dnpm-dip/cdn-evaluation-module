@@ -11,8 +11,7 @@ into --output-dir).
 Templates: RD by default rd_evaluation_matrix/Auswertmatrix_Template.xlsx. For oncology there is none
 in the repository: if --dnpm-template doesn't exist, it is created from the rows of the first month
 (fill_template.py --new-template; the rows are the same for every period) and can be restyled for
-later runs. The oncology JSON contains no Rückfragen (they contain case keys), so its sheet
-"Rückfragen an LE" stays empty: see dnpm_<period>_rueckfragen.csv.
+later runs.
 
 Example:
   uv run fill_monthly.py quarterly

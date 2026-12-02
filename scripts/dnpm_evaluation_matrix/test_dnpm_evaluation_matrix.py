@@ -1,6 +1,7 @@
 """Tests of dnpm_evaluation_matrix.py: python3 -m unittest discover -s scripts/dnpm_evaluation_matrix"""
 
 import contextlib
+import csv
 import io
 import json
 import os
@@ -126,8 +127,46 @@ def cases(*contents, **kwargs):
     return run([row(str(i), c) for i, c in enumerate(contents)], **kwargs)
 
 
-def problems(result, kind):
-    return [p for p in result["problems"] if p["problem"] == kind]
+def problems(result, kind, entity=dm.TOTAL):
+    """The count of a plausibility check (the result has no case list)"""
+    return get(result, dm.PROBLEMS_SECTION, kind, entity)
+
+
+def same_files(test, a, b, names):
+    """The files of two runs are the same: byte for byte, a workbook member for member (its zip entries carry the time
+    of writing)"""
+    for name in names:
+        pa, pb = os.path.join(a, name), os.path.join(b, name)
+        if name.endswith(".xlsx"):
+            with zipfile.ZipFile(pa) as za, zipfile.ZipFile(pb) as zb:
+                test.assertEqual(za.namelist(), zb.namelist(), name)
+                for n in za.namelist():
+                    test.assertEqual(za.read(n), zb.read(n), (name, n))
+        else:
+            with open(pa, "rb") as fa, open(pb, "rb") as fb:
+                test.assertEqual(fa.read(), fb.read(), name)
+
+
+def case_file(path):
+    """The lines of a case file of --export-case-ids-with-issues, as dicts"""
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        return list(csv.DictReader(f, delimiter=";"))
+
+
+def identifiers_in(directory, secrets, skip=()):
+    """(file, secret) of every written file (xlsx unzipped) under directory that contains one of the secrets"""
+    hits = []
+    for root, _, names in os.walk(directory):
+        for name in sorted(set(names) - set(skip)):
+            path = os.path.join(root, name)
+            if zipfile.is_zipfile(path):
+                with zipfile.ZipFile(path) as z:
+                    text = "".join(z.read(n).decode("utf-8", "replace") for n in z.namelist())
+            else:
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+            hits += [(name, secret) for secret in secrets if secret in text]
+    return hits
 
 
 CASES = "Fallzahl gesamt (Episoden mit Erstmeldung)"
@@ -215,7 +254,7 @@ class DemographicsConsentTests(unittest.TestCase):
             {"presentationDate": "2026-05-01", "noScopeJustification": "consent is not implemented at LE due to organizational issues"}]
         result = run([row("a", content, reason="patient-refusal")])
         self.assertEqual(get(result, "Broad Consent (Stand", "nicht übermittelt: organisatorische Gründe (ab 01.06.2026 unzulässig)"), 1)
-        self.assertEqual(len(problems(result, dm.P_JUSTIFICATION)), 1)
+        self.assertEqual(problems(result, dm.P_JUSTIFICATION), 1)
 
 
 class TumourTests(unittest.TestCase):
@@ -296,7 +335,7 @@ class MtbTests(unittest.TestCase):
 
     def test_study_flag_contradiction(self):
         content = datenkranz("t1", care_plan={"studyRecommended": True})
-        self.assertEqual(len(problems(cases(content), dm.P_STUDY_FLAG)), 1)
+        self.assertEqual(problems(cases(content), dm.P_STUDY_FLAG), 1)
 
     def test_turnaround_times(self):
         result = cases(datenkranz("t1", gfk1="2025-01-10", mtb="2025-02-09", submitted="2025-03-01"),
@@ -318,11 +357,10 @@ class MtbTests(unittest.TestCase):
         rows = [row("a", datenkranz("t1", gfk1="2025-03-05", mtb=None, submitted="2025-03-01")),
                 row("a", datenkranz("t2", type_="correction", gfk1="2025-03-05", mtb="2025-04-01", submitted="2025-05-01"))]
         result = run(rows)
-        self.assertEqual([p["tan"] for p in problems(result, dm.P_GFK1_AFTER_SUBMISSION)], ["t2"])
-        self.assertIn("Einreichung t1", problems(result, dm.P_GFK1_AFTER_SUBMISSION)[0]["detail"])
+        self.assertEqual(problems(result, dm.P_GFK1_AFTER_SUBMISSION), 1)       # found in t1, though t2 is fine
         self.assertEqual(get(result, "Bearbeitungsdauer medizinisch", "Dauer berechenbar"), 0)
         self.assertEqual(get(result, "Bearbeitungsdauer medizinisch",
-                             "nicht berechenbar: unmögliches Datum (siehe Rückfragen)"), 1)
+                             "nicht berechenbar: unmögliches Datum (siehe Plausibilitätsprüfungen)"), 1)
 
     def test_plausibility_problems(self):
         result = cases(datenkranz("t1", mtb="2025-01-05"),                                # MTB before inclusion
@@ -332,10 +370,10 @@ class MtbTests(unittest.TestCase):
                        datenkranz("t5", mv_consent_date="2025-02-01"),                    # board before consent
                        datenkranz("t6", tnm=("cT1", "cN0")),
                        datenkranz("t7", include=False))
-        for kind, tan in ((dm.P_GFK2_BEFORE_GFK1, "t1"), (dm.P_SHORT_MEDICAL, "t2"), (dm.P_DIAGNOSIS_AFTER_GFK1, "t3"),
-                          (dm.P_BEFORE_BIRTH, "t4"), (dm.P_BEFORE_CONSENT, "t5"), (dm.P_TNM, "t6"), (dm.P_INCLUSION, "t7")):
-            self.assertEqual([p["tan"] for p in problems(result, kind)], [tan], kind)
-        self.assertEqual(get(result, "Rückfragen", dm.P_TNM), 1)
+        for kind in (dm.P_GFK2_BEFORE_GFK1, dm.P_SHORT_MEDICAL, dm.P_DIAGNOSIS_AFTER_GFK1, dm.P_BEFORE_BIRTH,
+                     dm.P_BEFORE_CONSENT, dm.P_TNM, dm.P_INCLUSION):     # one case each, t1 to t7
+            self.assertEqual(problems(result, kind), 1, kind)
+        self.assertEqual(get(result, "Plausibilitätsprüfungen", dm.P_TNM), 1)
 
 
 class ImplementationFollowUpTests(unittest.TestCase):
@@ -373,7 +411,7 @@ class ImplementationFollowUpTests(unittest.TestCase):
     def test_therapy_before_mtb(self):
         early = {"reference": "r1", "therapyStartDate": "2025-02-01"}
         result = cases(datenkranz("t1", therapies=[therapy_rec("r1")], follow_ups=[follow_up(therapies=[early])]))
-        self.assertEqual(len(problems(result, dm.P_THERAPY_BEFORE_GFK2)), 1)
+        self.assertEqual(problems(result, dm.P_THERAPY_BEFORE_GFK2), 1)
         self.assertEqual(get(result, "Dauer GFK2 bis Beginn", "Dauer berechenbar"), 0)
 
     def test_follow_up_intervals_vital_status(self):
@@ -390,7 +428,7 @@ class ImplementationFollowUpTests(unittest.TestCase):
         self.assertEqual(get(result, s, "verstorben"), 2)
         self.assertEqual(get(result, "Follow-up: Erstmeldung mindestens 24 Monate", "Fälle"), 0)
         self.assertEqual(get(result, "Einreichungen", "Folgemeldungen mit Sterbedatum (followUpOds[].deathDate)"), 1)
-        self.assertEqual([p["tan"] for p in problems(result, dm.P_DEATH)], ["t4"])
+        self.assertEqual(problems(result, dm.P_DEATH), 1)                # t4
 
 
 class FollowUpSopTests(unittest.TestCase):
@@ -515,9 +553,7 @@ class TimelineTests(unittest.TestCase):
         self.assertEqual(get(result, self.T, "Erstes Follow-up: Median (Tage)"), 30.0)
         # a consent before GFK1 is expected
         self.assertEqual(get(result, self.T, "MV-Einwilligung: Fälle"), 3)
-        (p,) = problems(result, dm.P_MILESTONE_BEFORE_GFK1)
-        self.assertIn("Erstes Follow-up 2024-12-01", p["detail"])
-        self.assertEqual(get(result, "Rückfragen", dm.P_MILESTONE_BEFORE_GFK1), 1)
+        self.assertEqual(problems(result, dm.P_MILESTONE_BEFORE_GFK1), 1)
 
     def test_month_dates_count_as_the_15th(self):
         result = cases(datenkranz("t1", diagnosis_date="2024-10", mv_consent_date="2025-01"))
@@ -610,8 +646,8 @@ class PeriodSuppressionTests(unittest.TestCase):
         rows = [row("a", datenkranz("t1", submitted="2025-03-01", tnm=("cT1",))),
                 row("b", datenkranz("t2", submitted="2025-04-01"))]
         result = run(rows)
-        self.assertEqual(series(result, "Rückfragen", dm.P_TNM, "2025-03"), 1)
-        self.assertEqual(series(result, "Rückfragen", dm.P_TNM, "2025-04"), 0)
+        self.assertEqual(series(result, "Plausibilitätsprüfungen", dm.P_TNM, "2025-03"), 1)
+        self.assertEqual(series(result, "Plausibilitätsprüfungen", dm.P_TNM, "2025-04"), 0)
 
     def test_nothing_is_suppressed(self):
         # the oncology matrix is not suppressed (decision of the data holders): small counts, their bases, shares and
@@ -645,7 +681,7 @@ class RobustnessTests(unittest.TestCase):
         content["followUp"] = {"followUpOds": [None, {"therapies": None, "followUpDate": None}]}
         result = cases(content, datenkranz("t2"))
         self.assertEqual(get(result, "Fälle", CASES), 2)
-        self.assertEqual(problems(result, dm.P_UNREADABLE), [])
+        self.assertEqual(problems(result, dm.P_UNREADABLE), 0)
 
     def test_unreadable_case_becomes_a_problem(self):
         broken = datenkranz("t1")
@@ -657,7 +693,7 @@ class RobustnessTests(unittest.TestCase):
                 dm.SubmissionRow(json.dumps(["LE-A", "e"]), "2025-03-01", None, "LE-A")]
         result = run(rows)
         self.assertEqual(get(result, "Fälle", CASES), 1)
-        self.assertEqual(len(problems(result, dm.P_UNREADABLE)), 4)
+        self.assertEqual(problems(result, dm.P_UNREADABLE), 4)
         self.assertEqual(get(result, "Fälle", "Fälle nicht auswertbar (nicht in den Fällen)"), 4)
 
     def test_failure_of_a_later_submission_marks_the_case(self):
@@ -667,7 +703,7 @@ class RobustnessTests(unittest.TestCase):
         result = run(rows, failures=failures)
         self.assertEqual(get(result, "Fälle", "Einreichungen nicht konvertierbar (nicht in den Fällen)"), 2)
         self.assertEqual(get(result, "Fälle", "davon Episode mit älterem Stand ausgewertet (eine spätere Einreichung nicht konvertierbar)"), 1)
-        self.assertTrue(problems(result, dm.P_NOT_CONVERTED)[0]["detail"].startswith("Episode mit älterem Stand"))
+        self.assertEqual(problems(result, dm.P_NOT_CONVERTED), 2)
 
 
 def random_submissions(seed, n=300):
@@ -762,35 +798,75 @@ class PropertyTests(unittest.TestCase):
 
 class LeakTests(unittest.TestCase):
 
-    def test_json_has_no_case_keys_and_rueckfragen_per_le_only(self):
-        rows = [row(str(i), datenkranz(f"t{i}", submitted=f"2025-03-{10 + i}")) for i in range(3)]
-        rows.append(row("x", datenkranz("tx", type_="test")))
-        rows.append(row("b0", datenkranz("tb", submitted="2025-03-20"), site="LE-B"))
+    @staticmethod
+    def secret_export(path):
+        """Plausibility checks of every kind of case: GFK2 after the submission, TNM, an episode without initial, an
+        unreadable case, a failed conversion (LE-A, ids ...-SECRET-<n>); TNM and an episode without initial (LE-B,
+        ...-SECRET-B<n>)"""
+        contents = [("0", datenkranz("TAN-SECRET-0", mtb="2025-04-01")), ("1", datenkranz("TAN-SECRET-1", tnm=("cT1",))),
+                    ("2", datenkranz("TAN-SECRET-2", type_="followup")), ("3", datenkranz("TAN-SECRET-3", birth=None)),
+                    ("B0", datenkranz("TAN-SECRET-B0", tnm=("cT1",))), ("B1", datenkranz("TAN-SECRET-B1", type_="followup"))]
+        rows = [{"site": "LE-B" if i.startswith("B") else "LE-A", "useCase": "MTB", "patient": f"PATIENT-SECRET-{i}",
+                 "episodeOfCare": f"EPISODE-SECRET-{i}", "tan": f"TAN-SECRET-{i}", "submittedAt": "2025-03-01T10:00:00",
+                 "content": c} for i, c in contents]
+        failures = [{"site": "LE-A", "useCase": "MTB", "patient": "PATIENT-SECRET-0", "episodeOfCare": "EPISODE-SECRET-0",
+                     "tan": "TAN-SECRET-9", "submittedAt": "2025-04-01T10:00:00", "error": "conversion failed"}]
+        with open(path, "w") as f:
+            json.dump({"tables": [{"name": "datenkranz", "rows": rows}, {"name": "failures", "rows": failures}]}, f)
+
+    def run_main(self, tmp, name, *args):
+        out = os.path.join(tmp, name)
+        os.mkdir(out)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            dm.main([os.path.join(tmp, "export.json"), "--output", os.path.join(out, "m"), "--reference-date", "2026-11-01",
+                     "--xlsx", *args])
+        return out, sorted(os.listdir(out)), err.getvalue()
+
+    def test_no_output_has_a_case_identifier(self):
+        # counted per LE, but no patient or episode id or TAN in any file
         with tempfile.TemporaryDirectory() as tmp:
-            path = os.path.join(tmp, "in.json")
-            with open(path, "w") as f:
-                json.dump([{"case": r.case, "site": r.site, "submittedAt": r.submitted_at, "content": r.content,
-                            **({"case": "a", "content": datenkranz("tp", tnm=("cT1",), submitted="2025-03-01")} if i == 0 else {})}
-                           for i, r in enumerate(rows)], f)
-            out = os.path.join(tmp, "m")
-            with contextlib.redirect_stderr(io.StringIO()):
-                dm.main([path, "--output", out, "--reference-date", "2026-11-01", "--rueckfragen-per-le"])
-            with open(out + ".json", encoding="utf-8") as f:
-                text = f.read()
-            names = sorted(name for name in os.listdir(tmp) if "rueckfragen" in name)
-            with open(os.path.join(tmp, "m_rueckfragen_LE-A.csv"), encoding="utf-8-sig") as f:
-                le_lines = f.read().splitlines()
-            with open(os.path.join(tmp, "m_rueckfragen_LE-B.csv"), encoding="utf-8-sig") as f:
-                b_lines = f.read().splitlines()
-        result = json.loads(text)
-        self.assertTrue(result["notes"][0].startswith("4 Fälle"))
+            self.secret_export(os.path.join(tmp, "export.json"))
+            out, files, err = self.run_main(tmp, "out", "--rueckfragen-per-le")
+            hits = identifiers_in(out, ("PATIENT-SECRET", "EPISODE-SECRET", "TAN-SECRET"))
+            with open(os.path.join(out, "m.json"), encoding="utf-8") as f:
+                result = json.load(f)
+        self.assertEqual(files, ["m.csv", "m.json", "m.xlsx", "m_zeitreihe.csv"])
+        self.assertEqual(hits, [])
         self.assertNotIn("problems", result)
-        self.assertNotIn('\\"a\\"', text)           # no case key
-        # only the files per LE, not the one of all LEs
-        self.assertEqual(names, ["m_rueckfragen_LE-A.csv", "m_rueckfragen_LE-B.csv"])
-        self.assertEqual(len(le_lines), 2)
-        self.assertTrue(le_lines[1].startswith(f"LE-A (LE-A-ID);{dm.P_TNM};"))
-        self.assertEqual(len(b_lines), 1)               # the header only: LE-B has no Rückfrage
+        for kind in (dm.P_GFK2_AFTER_SUBMISSION, dm.P_TNM, dm.P_WITHOUT_INITIAL, dm.P_UNREADABLE, dm.P_NOT_CONVERTED):
+            self.assertEqual(problems(result, kind, "LE-A"), 1, kind)
+        self.assertIn("has no effect any more", err)
+        self.assertIn("--export-case-ids-with-issues", err)
+
+    def test_case_files_only_with_the_option_and_each_of_its_le_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.secret_export(os.path.join(tmp, "export.json"))
+            plain, plain_files, _ = self.run_main(tmp, "plain")
+            out, files, err = self.run_main(tmp, "out", "--export-case-ids-with-issues")
+            outputs = ["m.csv", "m.json", "m.xlsx", "m_zeitreihe.csv"]
+            self.assertEqual(plain_files, outputs)
+            self.assertEqual(files, ["m.csv", "m.json", "m.xlsx", "m_faelle_mit_auffaelligkeiten_LE-A.csv",
+                                     "m_faelle_mit_auffaelligkeiten_LE-B.csv", "m_zeitreihe.csv"])
+            same_files(self, plain, out, outputs)                # the result is the same, without identifiers
+            case_files = [f for f in files if "faelle" in f]
+            self.assertEqual(identifiers_in(out, ("PATIENT-SECRET", "EPISODE-SECRET", "TAN-SECRET"), skip=case_files), [])
+            a, b = (case_file(os.path.join(out, f)) for f in case_files)
+            with open(os.path.join(out, "m.json"), encoding="utf-8") as f:
+                result = json.load(f)
+        self.assertIn("do not pass it on to anyone else", err)
+        for le, lines in (("LE-A", a), ("LE-B", b)):
+            self.assertEqual({line["LE"] for line in lines}, {result["labels"][le]})
+            for kind in dm.PROBLEMS:
+                self.assertEqual(sum(line["Prüfung"] == kind for line in lines), problems(result, kind, le), (le, kind))
+        self.assertIn("TAN-SECRET-9", json.dumps(a))
+        self.assertNotIn("SECRET-B", json.dumps(a))
+        self.assertIn("PATIENT-SECRET-B1", json.dumps(b))
+        self.assertNotIn("SECRET-0", json.dumps(b))
+
+    def test_les_with_the_same_file_name_are_refused(self):
+        with self.assertRaises(SystemExit):
+            dm.case_file_paths("m", ["le-a", "LE-A"])
 
 
 class ReviewTests(unittest.TestCase):
@@ -845,9 +921,7 @@ class Review20261125Tests(unittest.TestCase):
                                     mv_consent_date="2026-05-01"), reason="technical-issues"),
                 row("b", datenkranz("t2", submitted="2026-05-01", gfk1="2026-04-01", mtb="2026-04-20",
                                     mv_consent_date="2026-03-01"), reason="technical-issues")]
-        found = problems(run(rows, cutoff=date(2026, 11, 1)), dm.P_JUSTIFICATION)
-        self.assertEqual([(p["case"], p["detail"]) for p in found],
-                         [(rows[0].case, "reasonResearchConsentMissing (DIP): technical-issues")])   # before 06/2026: none
+        self.assertEqual(problems(run(rows, cutoff=date(2026, 11, 1)), dm.P_JUSTIFICATION), 1)   # a; before 06/2026 (b): none
 
     def test_gfk2_on_the_day_of_gfk1_is_counted_apart_from_the_statistics(self):
         result = cases(datenkranz("t1", gfk1="2025-01-10", mtb="2025-01-10"), datenkranz("t2", gfk1="2025-01-10", mtb="2025-02-20"),
@@ -857,7 +931,7 @@ class Review20261125Tests(unittest.TestCase):
         self.assertEqual(get(result, s, dm.SAME_DAY), 1)
         self.assertEqual(get(result, s, "Minimum (Tage)"), 30.0)
         self.assertEqual(get(result, s, "Median (Tage)"), 35.5)
-        self.assertEqual(len(problems(result, dm.P_SHORT_MEDICAL)), 1)    # still a Rückfrage
+        self.assertEqual(problems(result, dm.P_SHORT_MEDICAL), 1)    # still implausibly short
 
     def test_the_follow_up_window_counts_back_from_the_reference_date(self):
         # 30.11. is within the 3 months before 28.02.; adding 3 months to it gives 28.02. and made it overdue
@@ -976,15 +1050,15 @@ class InputOutputTests(unittest.TestCase):
                 lines = f.read().splitlines()
             with open(out + "_zeitreihe.csv", encoding="utf-8-sig") as f:
                 series_lines = f.read().splitlines()
-            with open(out + "_rueckfragen.csv", encoding="utf-8-sig") as f:
-                problem_lines = f.read().splitlines()
+            files = sorted(os.listdir(tmp))
         self.assertEqual(set(result), {"title", "period", "reference_date", "cutoff", "entities", "labels", "rows",
                                        "notes", "time_series", "data_quality"})       # no case keys
         self.assertEqual(lines[0], "LE;Abschnitt;Kategorie;Einheit;Wert;Bezug;Basis;Anteil (%)")
         self.assertIn("Gesamt;Geschlecht;w;Anzahl;1;Fälle;1;100,0", lines)
         self.assertIn("LE-A (LE-A-ID);2025-03;Geschlecht;w;Anzahl;1;Fälle;1;100,0", series_lines)
         self.assertEqual(series_lines[0], "LE;Zeitraum;Abschnitt;Kategorie;Einheit;Wert;Bezug;Basis;Anteil (%)")
-        self.assertTrue(problem_lines[1].startswith(f"LE-A (LE-A-ID);{dm.P_GFK2_AFTER_SUBMISSION};"))
+        self.assertIn(f"LE-A (LE-A-ID);{dm.PROBLEMS_SECTION};{dm.P_GFK2_AFTER_SUBMISSION};Anzahl;1;;;", lines)
+        self.assertEqual(files, ["in.json", "matrix.csv", "matrix.json", "matrix_zeitreihe.csv"])    # no case list
 
 
 def export_json(rows, failures=(), columns_with_reason=True):
@@ -1158,7 +1232,7 @@ class MergeReviewTests(unittest.TestCase):
         failures = [dm.Failure("LE-A", json.dumps(["LE-A", "a"]), "t0", "2025-03-01T00:00:00", "conversion failed")]
         result = run(rows, failures=failures)
         self.assertEqual(get(result, "Fälle", "davon Episode mit älterem Stand ausgewertet (eine spätere Einreichung nicht konvertierbar)"), 0)
-        self.assertFalse(problems(result, dm.P_NOT_CONVERTED)[0]["detail"].startswith("Episode mit älterem Stand"))
+        self.assertEqual(problems(result, dm.P_NOT_CONVERTED), 1)
 
     def test_therapy_started_after_the_reference_date_is_not_started_yet(self):
         later = {"reference": "r1", "therapyStartDate": "2026-12-01"}
@@ -1249,15 +1323,15 @@ class DataQualityTests(unittest.TestCase):
             self.assertEqual(quality(result, 4, dq.WITHOUT_INITIAL)[0], 0)
             self.assertEqual(quality(result, 6, "initial")[0], n)
 
-    def test_a_malformed_case_is_a_rueckfrage_not_the_end_of_the_run(self):
+    def test_a_malformed_case_is_counted_not_the_end_of_the_run(self):
         broken = datenkranz("t1")
         broken["case"]["diagnosisOd"] = "unknown"
         result = run([row("a", broken), row("b", datenkranz("t2", grading="2"))])
         self.assertEqual(get(result, "Fälle", "Fallzahl gesamt (Episoden mit Erstmeldung)"), 1)
-        self.assertEqual(len([p for p in result["problems"] if p["problem"] == dm.P_UNREADABLE]), 1)
+        self.assertEqual(problems(result, dm.P_UNREADABLE), 1)
         self.assertEqual(quality(result, 57, "2"), (1, 2, 50.0))
         self.assertEqual(quality(result, 57, dq.MISSING), (1, 2, 50.0))
-        self.assertIn("nicht auswertbar zurückfragt", result["data_quality"]["notes"][-1])
+        self.assertIn("nicht auswertbar zählt", result["data_quality"]["notes"][-1])
 
     def test_the_lines_say_what_they_are(self):
         section = run(self.rows())["data_quality"]
@@ -1287,7 +1361,7 @@ class DataQualityTests(unittest.TestCase):
                 streamed = dm.run_file(dm.InputFile(path), None, None, REFERENCE)
         self.assertEqual(streamed["data_quality"]["rows"], run(rows)["data_quality"]["rows"])
 
-    def test_the_workbook_has_no_rueckfragen(self):
+    def test_the_workbook_has_no_case_keys(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "in.json")
             with open(path, "w") as f:

@@ -291,11 +291,23 @@ class FieldTests(unittest.TestCase):
         self.assertEqual(cell(section, 33, "hemi"), (2, 11, 18.2))       # a value of the schema: always listed
         # the file of an LE has the lines of all LEs: none of them shows such a value either
         self.assertNotIn("TAN-", json.dumps(evaluation.section(entities=[dq.TOTAL, "LE-A"]), ensure_ascii=False))
-        # submission types: from three submissions on
-        odd = [row(submission(f"o{i}", "resend" if i < 3 else "secret-type"), patient=f"o{i}") for i in range(4)]
+        # submission types: from three cases on, not from three submissions of one case
+        odd = [row(submission(f"o{i}", "resend"), patient=f"o{i}") for i in range(3)]
+        odd += [row(submission(f"s{i}", "secret-type", date=f"2026-03-0{i + 2}"), patient="o0") for i in range(4)]
         section = evaluate(odd)
-        self.assertEqual((cell(section, 6, "resend"), cell(section, 6, dq.OTHER)), ((3, 4, 75.0), (1, 4, 25.0)))
+        self.assertEqual((cell(section, 6, "resend"), cell(section, 6, dq.OTHER)), ((3, 7, 42.9), (4, 7, 57.1)))
         self.assertNotIn("secret-type", json.dumps(section))
+
+    def test_a_value_that_reads_like_a_special_line_stays_a_value(self):
+        # a site writes "(fehlt)" into the field: that is a value the schema doesn't know, not a missing field
+        cases = [rd_case(dq.MISSING)] * 3 + [rd_case(dq.OTHER)] * 3 + [{"diagnosisRd": {}}]
+        section = evaluate([row(submission(f"t{i}", case=c), patient=f"p{i}") for i, c in enumerate(cases)])
+        self.assertEqual(cell(section, 19, dq.MISSING), (1, 7, 14.3))
+        self.assertEqual(cell(section, 19, '"(fehlt)"'), (3, 7, 42.9))
+        literal = line(section, 19, '"(fehlt)"')
+        self.assertEqual((literal["special"], literal["in_schema"]), (None, False))
+        self.assertEqual(line(section, 19, f'"{dq.OTHER}"')["special"], None)
+        self.assertFalse([r for r in section["rows"] if r["sheet_row"] == 19 and r["special"] == "other"])
 
     def test_only_simple_and_short_values_of_the_export_are_shown(self):
         cases = [rd_case({"name": "a patient"}), rd_case(["x"])] + [rd_case("free text " * 10)] * 3 + [rd_case(3)] * 3 + [rd_case(" ")] * 3
@@ -809,6 +821,19 @@ class OutputTests(unittest.TestCase):
         self.assertEqual(lines[0][12], "'@LE (ID-A)")
         self.assertEqual(dq.text_cell(""), "")
         self.assertEqual(dq.text_cell("a-b"), "a-b")
+
+    def test_csv_of_a_section_of_the_first_format(self):
+        # its paths are one text, not a list
+        section = evaluate([row(submission("t1", case=rd_case()))])
+        for r in section["rows"]:
+            r["fields"] = ", ".join(r["fields"])
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "out.csv")
+            dq.write_csv(path, section)
+            with open(path, encoding="utf-8-sig", newline="") as f:
+                lines = list(csv.reader(f, delimiter=";"))
+        self.assertIn("case.diagnosisRd.diagnosticExtent", [l[5] for l in lines])
+        self.assertIn("metaData.researchConsents[].scope, metaData.researchConsents[].noScopeJustification", [l[5] for l in lines])
 
     def test_refuses_two_les_with_the_same_file(self):
         rows = [row(submission("t1"), site="LE/1"), row(submission("t2"), site="LE_1", patient="p2")]

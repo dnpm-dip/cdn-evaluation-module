@@ -34,8 +34,8 @@ What is counted
 - A fill rate counts the field the line names: a variant has "genes[].code" if one of its genes has a
   code, not if it has a list of genes.
 - Values of the export: an enum field lists the values of the schema, then values the schema doesn't
-  know, but these only if they occur in at least three cases of the period (submissions for the
-  submission types), cut to 60 characters, and never objects or lists; the others are counted together
+  know, but these only if they occur in at least three cases of the period, cut to 60 characters,
+  and never objects or lists; the others are counted together
   as "(andere Werte, jeweils weniger als 3-mal)". Such a value could be anything, also an identifier
   put into the wrong field, and the lines go to every LE.
 - Malformed submissions (a text where an object belongs, null in a list) are counted as far as they
@@ -584,6 +584,8 @@ def label(value):
     text = value if isinstance(value, str) else json.dumps(value)
     if not text.strip():
         return "(leer)"
+    if text in SPECIAL or text == "(leer)":
+        return f'"{text}"'      # a value that reads like one of the lines that are no values (a site's "(fehlt)") stays a value
     return text if len(text) <= 60 else text[:60] + "…"
 
 
@@ -876,6 +878,15 @@ class Evaluation:
                 if f.kind == ENUM and per_case is False and value != BASE and value not in f.known and value not in SPECIAL:
                     counts[(i, None, value)] = 1
         self.count(periods, le, counts)
+        # the same for the submission types (row 6): in how many episodes a type the schema doesn't know occurs, per
+        # period of its submissions (three submissions of one case are one case)
+        i, seen = self.index[TYPES], set()
+        for n, kind in enumerate(types):
+            value = label(kind)
+            for period in self.periods(dates[n]) if value not in self.fields[i].known and value not in SPECIAL else ():
+                if (period, value) not in seen:
+                    seen.add((period, value))
+                    self.count((period,), le, {(i, None, value): 1})
 
     def found_periods(self):
         """The whole period and the quarters or months with data, in order"""
@@ -948,8 +959,8 @@ class Evaluation:
                                                  for e in entities}, "Statistik", stat=STATS[name])
             else:
                 # a value the schema doesn't know could be anything, also an identifier put into the wrong field: it is
-                # listed only if it occurs in MIN_SHOWN cases (submissions for their types) of the period over all LEs
-                cases = table.get((i, None), {}) if f.kind == ENUM else counts if f.kind == TYPES else None
+                # listed only if it occurs in MIN_SHOWN cases of the period over all LEs
+                cases = table.get((i, None), {}) if f.kind in (ENUM, TYPES) else None
                 rare = [v for v in counts if v != BASE and v not in f.known and v not in SPECIAL
                         and sum(cases.get(v, Counter()).values()) < MIN_SHOWN] if cases is not None else []
                 if rare:
@@ -1065,7 +1076,8 @@ def write_csv(path, section, entities=None, delimiter=";", notes=()):
                          "Bemerkung"])
         for r in section["rows"]:
             cells = [number(r["values"][e][k]) if r["values"] else "" for e in entities for k in ("value", "base", "percent")]
-            writer.writerow([r["section"], r["sheet_row"], r["content"], r["name"], r["query"], ", ".join(r["fields"]), r["level"],
+            fields = ", ".join(r["fields"]) if isinstance(r["fields"], list) else r["fields"]    # a list since format 2
+            writer.writerow([r["section"], r["sheet_row"], r["content"], r["name"], r["query"], fields, r["level"],
                              r["base_label"], text_cell(r["item"]), *cells, r["note"]])
         for note in notes:
             writer.writerow(["Export", "", "", "", "", "", "", "", "", *[""] * 3 * len(entities), note])

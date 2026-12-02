@@ -348,5 +348,42 @@ class RobustnessTests(unittest.TestCase):
                               and r["period"] == ts.WHOLE), 1)
 
 
+class Round2WriteTests(unittest.TestCase):
+    """The second review of 02.12.2026: private staging, checked destinations, case-insensitive stems"""
+
+    def test_a_file_of_another_run_is_never_touched(self):
+        result, _ = evaluate([row("a", datenkranz("A"))])
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "out.csv.part"), "w") as f:
+                f.write("another run")
+            rdm.write_outputs(os.path.join(tmp, "out"), result)
+            with open(os.path.join(tmp, "out.csv.part")) as f:
+                self.assertEqual(f.read(), "another run")
+            self.assertEqual(sorted(os.listdir(tmp)), ["out.csv", "out.csv.part", "out.json"])
+
+    def test_a_destination_that_is_a_directory_changes_nothing(self):
+        result, _ = evaluate([row("a", datenkranz("A"))])
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "out.json"), "w") as f:
+                f.write("earlier run")
+            os.mkdir(os.path.join(tmp, "out.csv"))
+            with self.assertRaises(SystemExit):
+                rdm.write_outputs(os.path.join(tmp, "out"), result)
+            with open(os.path.join(tmp, "out.json")) as f:
+                self.assertEqual(f.read(), "earlier run")
+            self.assertEqual(sorted(os.listdir(tmp)), ["out.csv", "out.json"])
+
+    def test_case_files_are_found_without_case_and_in_abandoned_staging(self):
+        result, _ = evaluate([row("a", datenkranz("A"))])
+        for leftover in ("Out_faelle_mit_auffaelligkeiten_LE-A.csv", os.path.join(".staging-x", "out_faelle_mit_auffaelligkeiten_LE-A.csv"),
+                         os.path.join(".rd-old", "rd_gesamt_rueckfragen.csv")):
+            with tempfile.TemporaryDirectory() as tmp:
+                os.makedirs(os.path.dirname(os.path.join(tmp, leftover)), exist_ok=True)
+                open(os.path.join(tmp, leftover), "w").close()
+                with self.assertRaises(SystemExit):
+                    rdm.write_outputs(os.path.join(tmp, "out"), result)
+                self.assertFalse(os.path.exists(os.path.join(tmp, "out.json")), leftover)
+
+
 if __name__ == "__main__":
     unittest.main()

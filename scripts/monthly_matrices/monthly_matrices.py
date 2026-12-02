@@ -53,7 +53,6 @@ import os
 import re
 import shutil
 import sys
-import tempfile
 from datetime import date
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -129,42 +128,28 @@ def dnpm_initial_dates(rows, cutoff=None):
 
 
 def generated(name, kind):
-    """A file name this script writes for a kind: <kind>_<period> (gesamt, YYYY-Qn, YYYY-MM) with .json, .csv, .xlsx,
-    _zeitreihe.csv, a case file, or the _rueckfragen*.csv of versions before 12/2026"""
-    return re.fullmatch(rf"{kind}_(gesamt|\d{{4}}-(Q[1-4]|\d{{2}}))(\.json|\.csv|\.xlsx|_zeitreihe\.csv|{rd.CASE_FILE}.+\.csv"
-                        r"|_rueckfragen.*\.csv)", name) is not None
+    """A file name this script writes for a kind, compared without case: <kind>_<period> (gesamt, YYYY-Qn, YYYY-MM)
+    with .json, .csv, .xlsx, for oncology _zeitreihe.csv, a case file, or the _rueckfragen*.csv of versions before 12/2026"""
+    suffix = r"\.json|\.csv|\.xlsx" + (r"|_zeitreihe\.csv" if kind == DNPM else "")
+    return re.fullmatch(rf"{kind}_(gesamt|\d{{4}}-Q[1-4]|\d{{4}}-(0[1-9]|1[0-2]))({suffix}|{rd.CASE_FILE}.+\.csv|_rueckfragen(_.+)?\.csv)",
+                        name, re.IGNORECASE) is not None
 
 
 def earlier_files(out_dir, kind, replace):
     """The files of an earlier run in the output directory of a kind (rd, dnpm), as this script names them (generated);
     refused unless --replace: an old period's JSON would otherwise go into the xlsx with the new ones (fill_monthly.py
     takes every <kind>_<period>.json), and case lists (_faelle_mit_auffaelligkeiten_*.csv, the _rueckfragen*.csv of
-    versions before 12/2026) would stay beside them; --replace deletes these once the new run is written, and nothing else"""
+    versions before 12/2026) would stay beside them; --replace removes these once the new run is published, and nothing
+    else. Case files in a staging directory an interrupted run left are refused always"""
+    abandoned = rd.dq.abandoned_case_files(out_dir) + rd.dq.abandoned_case_files(os.path.dirname(out_dir))
+    if abandoned:
+        raise SystemExit(f"case files in a staging directory an interrupted run left: {', '.join(abandoned[:3])}; remove them")
     old = sorted(f for f in os.listdir(out_dir) if generated(f, kind) and os.path.isfile(os.path.join(out_dir, f))) \
         if os.path.isdir(out_dir) else []
     if old and not replace:
         raise SystemExit(f"{out_dir} has files of an earlier run ({', '.join(old[:3])}{', …' if len(old) > 3 else ''}); "
-                         "use a new --output-dir or --replace (deletes them)")
+                         "use a new --output-dir or --replace (replaces them)")
     return old
-
-
-def publish(out_dir, kind, replace, write):
-    """The files of a kind written (write(directory) -> paths) into a new directory beside them, and only when all are
-    written moved into out_dir, after the files of an earlier run (--replace, earlier_files) are deleted: an error leaves
-    nothing of the run and the earlier files as they were. Returns the paths in out_dir"""
-    old = earlier_files(out_dir, kind, replace)
-    os.makedirs(out_dir, exist_ok=True)
-    stage = tempfile.mkdtemp(prefix=f".{kind}-", dir=out_dir)
-    try:
-        written = write(stage)
-        for f in old:
-            os.remove(os.path.join(out_dir, f))
-        final = [os.path.join(out_dir, os.path.basename(p)) for p in written]
-        for p, target in zip(written, final):
-            os.replace(p, target)
-    finally:
-        shutil.rmtree(stage, ignore_errors=True)
-    return final
 
 
 def periods_of(dates, args):
@@ -199,20 +184,34 @@ def rd_results(source, args):
             + [(label(start, args.period), r, i) for start, r, i in zip(periods_, parts, found[1:])])
 
 
-def write_results(kind, results, args):
-    """The files of a kind (rd, dnpm) as its script's main writes them (publish: all or nothing); the number of periods"""
-    out_dir = os.path.join(args.output_dir, kind)
-    writer = rd.write_outputs if kind == RD else dnpm.write_outputs
-
-    def write(stage):
-        return [p for name, result, issues in results
-                for p in writer(os.path.join(stage, f"{kind}_{name}"), result, args.delimiter, args.xlsx, issues)]
-    written = publish(out_dir, kind, args.replace, write)
-    for name, result, _ in results:
-        print(f"{'RD  ' if kind == RD else 'DNPM'} {name}: {os.path.join(out_dir, f'{kind}_{name}')}.json ({cases(result)} Fälle)",
-              file=sys.stderr)
-    case_files_notice(written)
-    return len(results) - 1 if results else 0
+def publish(results, args):
+    """The files of every kind (rd, dnpm), as their scripts' main writes them, written into one private staging
+    directory and published together (dq.install: all destinations checked first, the earlier files, also those of
+    --replace, restored on an error): a failure of either kind leaves the earlier delivery as it was. Returns the paths"""
+    # checked before this run's own staging directory exists
+    retire = [os.path.join(args.output_dir, kind, f) for kind in results
+              for f in earlier_files(os.path.join(args.output_dir, kind), kind, args.replace)]
+    os.makedirs(args.output_dir, exist_ok=True)
+    stage = rd.dq.staging_dir(args.output_dir)
+    try:
+        moves = {}
+        for kind, found in results.items():
+            out_dir = os.path.join(args.output_dir, kind)
+            os.makedirs(os.path.join(stage, kind))
+            writer = rd.write_outputs if kind == RD else dnpm.write_outputs
+            files = [p for name, result, issues in found
+                     for p in writer(os.path.join(stage, kind, f"{kind}_{name}"), result, args.delimiter, args.xlsx, issues)]
+            os.makedirs(out_dir, exist_ok=True)
+            moves.update({p: os.path.join(out_dir, os.path.basename(p)) for p in files})
+        rd.dq.install(stage, moves, [f for f in retire if f not in moves.values()])
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    for kind, found in results.items():
+        for name, result, _ in found:
+            print(f"{'RD  ' if kind == RD else 'DNPM'} {name}: {os.path.join(args.output_dir, kind, f'{kind}_{name}')}.json "
+                  f"({cases(result)} Fälle)", file=sys.stderr)
+    case_files_notice(list(moves.values()))
+    return list(moves.values())
 
 
 def case_files_notice(written):
@@ -310,7 +309,8 @@ def main(argv=None):
         results[RD] = rd_results(rd_source, rd_args)
     if DNPM in kinds:
         results[DNPM] = dnpm_results(dnpm_source, args)
-    written = [f"{'RD' if kind == RD else 'oncology'} {write_results(kind, results[kind], args)}" for kind in kinds]
+    publish(results, args)
+    written = [f"{'RD' if kind == RD else 'oncology'} {max(len(results[kind]) - 1, 0)}" for kind in kinds]
     unit = "quarters" if args.period == QUARTER else "months"
     print(f"Written: {', '.join(written)} {unit} and their total ({TOTAL_LABEL}) into {args.output_dir}"
           + ("" if args.xlsx else "; workbooks with --xlsx"), file=sys.stderr)

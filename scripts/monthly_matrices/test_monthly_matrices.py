@@ -412,7 +412,7 @@ class WriteTests(unittest.TestCase):
                 json.dump(entries, f)
             with mock.patch.object(rd, "write_outputs", failing), self.assertRaises(OSError), redirect_stderr(StringIO()):
                 mm.main([path, "--matrix", "rd", "--reference-date", "2026-12-31", "--output-dir", out])
-            self.assertEqual(os.listdir(os.path.join(out, "rd")), [])
+            self.assertEqual(os.listdir(out), [])         # nothing of the run, not even its folders or staging directory
 
 
 class RunJointTests(unittest.TestCase):

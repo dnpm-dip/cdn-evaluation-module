@@ -209,5 +209,20 @@ class RobustnessTests(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(tmp, "out.json")))
 
 
+class Round2WriteTests(unittest.TestCase):
+
+    def test_a_destination_that_is_a_directory_changes_nothing(self):
+        result, _ = evaluate([row("a", datenkranz("A"))])
+        with tempfile.TemporaryDirectory() as tmp:
+            with open(os.path.join(tmp, "out.json"), "w") as f:
+                f.write("earlier run")
+            os.mkdir(os.path.join(tmp, "out_zeitreihe.csv"))
+            with self.assertRaises(SystemExit):
+                dm.write_outputs(os.path.join(tmp, "out"), result)
+            with open(os.path.join(tmp, "out.json")) as f:
+                self.assertEqual(f.read(), "earlier run")
+            self.assertEqual(sorted(os.listdir(tmp)), ["out.json", "out_zeitreihe.csv"])
+
+
 if __name__ == "__main__":
     unittest.main()

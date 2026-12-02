@@ -66,6 +66,7 @@ import os
 import re
 import statistics
 import sys
+import tempfile
 from collections import Counter
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
@@ -1116,6 +1117,74 @@ def delimiter_argument(text):
 def text_cell(x):
     """A text of the export as CSV cell: not read as a formula by a spreadsheet"""
     return f"'{x}" if isinstance(x, str) and (x[:1] in ("\t", "\r", "\n") or x.lstrip()[:1] in ("=", "+", "-", "@")) else x
+
+
+# ---------------------------------------------------------------------------------------------
+# Publishing files (shared by the matrix scripts and monthly_matrices.py)
+# ---------------------------------------------------------------------------------------------
+
+STAGING = ".staging-"       # the private directory a run writes its files into before it publishes them
+CASE_MARKERS = ("_faelle_mit_auffaelligkeiten_", "_rueckfragen")     # file names with case identifiers
+
+
+def staging_dir(folder):
+    """An exclusive, private staging directory of this invocation next to its destinations"""
+    return tempfile.mkdtemp(prefix=STAGING, dir=folder or ".")
+
+
+def abandoned_case_files(folder):
+    """Files with case identifiers in hidden (staging) directories an interrupted run left in a folder"""
+    found = []
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder or ".") else ():
+        if name.startswith(".") and os.path.isdir(os.path.join(folder, name)):
+            for base, _, files in os.walk(os.path.join(folder, name)):
+                found += [os.path.join(base, f) for f in files if any(m in f.lower() for m in CASE_MARKERS)]
+    return found
+
+
+def refuse_case_files(output):
+    """Refuses an output stem with case files beside it (<output>_faelle_mit_auffaelligkeiten_*, the <output>_rueckfragen*
+    of versions before 12/2026; compared without case, as on macOS and Windows) or in a staging directory an interrupted
+    run left: the new outputs would sit next to identifiable files"""
+    folder, stem = os.path.split(output)
+    old = sorted(f for f in (os.listdir(folder or ".") if os.path.isdir(folder or ".") else ())
+                 if any(f.lower().startswith((stem + m).lower()) for m in CASE_MARKERS))
+    old += abandoned_case_files(folder or ".")
+    if old:
+        raise SystemExit(f"case files of an earlier run beside {output}: {', '.join(old[:3])}{', …' if len(old) > 3 else ''}; "
+                         "remove them or use another --output (monthly_matrices.py: --replace or another --output-dir)")
+
+
+def install(stage, moves, retire=()):
+    """
+    Publishes the files a run wrote into its staging directory: moves {new file: destination}, retire: earlier files to
+    remove. Every destination is checked first (a directory or an unwritable folder: refused, nothing changed); then
+    the earlier files are moved aside into the staging directory, the new ones into place; on an error the new ones are
+    removed and the earlier ones restored. The caller removes the staging directory afterwards.
+    """
+    for dest in moves.values():
+        folder = os.path.dirname(dest) or "."
+        if os.path.isdir(dest) or (os.path.lexists(dest) and not os.path.isfile(dest)):
+            raise SystemExit(f"{dest} exists and is no file: nothing written")
+        if not os.access(folder, os.W_OK):
+            raise SystemExit(f"{folder} is not writable: nothing written")
+    keep = os.path.join(stage, "earlier")
+    os.makedirs(keep, exist_ok=True)
+    aside, installed = [], []
+    try:
+        for n, path in enumerate(dict.fromkeys([d for d in moves.values() if os.path.lexists(d)] + list(retire))):
+            os.replace(path, os.path.join(keep, str(n)))
+            aside.append((path, os.path.join(keep, str(n))))
+        for new, dest in moves.items():
+            os.replace(new, dest)
+            installed.append(dest)
+    except BaseException:
+        for dest in installed:
+            if os.path.lexists(dest):
+                os.remove(dest)
+        for path, kept in reversed(aside):
+            os.replace(kept, path)
+        raise
 
 
 def write_csv(path, section, entities=None, delimiter=";", notes=()):

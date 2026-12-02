@@ -122,5 +122,44 @@ class WriteTests(unittest.TestCase):
             self.assertEqual(snapshot(out), before)
 
 
+class Round2WriteTests(unittest.TestCase):
+    """The second review of 02.12.2026"""
+    run_mm = WriteTests.run_mm
+
+    def test_replace_matches_only_the_names_written(self):
+        for name, kind in (("rd_2026-99.json", "rd"), ("rd_gesamt_zeitreihe.csv", "rd"), ("rd_2026-Q5.csv", "rd"), ("rd_2026-13.csv", "rd")):
+            self.assertFalse(mm.generated(name, kind), name)
+        for name, kind in (("dnpm_gesamt_zeitreihe.csv", "dnpm"), ("rd_2026-Q1.json", "rd"), ("RD_2026-02.CSV", "rd"),
+                           ("rd_gesamt_faelle_mit_auffaelligkeiten_LE-A.csv", "rd")):
+            self.assertTrue(mm.generated(name, kind), name)
+
+    def test_both_domains_are_published_together(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path, out = write_export(tmp, quarter_entries()), os.path.join(tmp, "out")
+            self.run_mm(path, "--output-dir", out)
+            before = snapshot(out)
+            # the oncology writer fails after RD is written: nothing is published, the earlier files stay
+            with mock.patch.object(mm.dnpm, "write_outputs", side_effect=OSError("disk full")), self.assertRaises(OSError):
+                self.run_mm(path, "--output-dir", out, "--replace")
+            self.assertEqual(snapshot(out), before)
+            self.assertEqual([n for n in os.listdir(out) if n.startswith(".")], [])
+            # a destination that is a directory: refused before anything is replaced
+            os.remove(os.path.join(out, "rd", "rd_gesamt.csv"))
+            os.mkdir(os.path.join(out, "rd", "rd_gesamt.csv"))
+            before = snapshot(out)
+            with self.assertRaises(SystemExit):
+                self.run_mm(path, "--output-dir", out, "--replace")
+            self.assertEqual(snapshot(out), before)
+
+    def test_case_files_of_an_abandoned_staging_directory_are_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path, out = write_export(tmp, quarter_entries()), os.path.join(tmp, "out")
+            os.makedirs(os.path.join(out, "rd", ".rd-x1"))
+            open(os.path.join(out, "rd", ".rd-x1", "rd_gesamt_faelle_mit_auffaelligkeiten_LE-A.csv"), "w").close()
+            with self.assertRaises(SystemExit):
+                self.run_mm(path, "--output-dir", out, "--replace")
+            self.assertFalse(os.path.exists(os.path.join(out, "rd", "rd_gesamt.json")))
+
+
 if __name__ == "__main__":
     unittest.main()

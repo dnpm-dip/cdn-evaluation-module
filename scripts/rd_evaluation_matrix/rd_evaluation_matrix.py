@@ -49,6 +49,7 @@ import csv
 import json
 import os
 import re
+import shutil
 import statistics
 import sys
 import xml.etree.ElementTree as ET
@@ -1497,15 +1498,7 @@ def write_case_files(paths, issues, labels, delimiter=";"):
                     writer.writerow([p["problem"], *map(dq.text_cell, (labels.get(le, le), p["case"], p["tan"] or "", p["detail"]))])
 
 
-def refuse_earlier_case_files(output):
-    """Refuses an output stem with case files of an earlier run beside it (<output>_faelle_mit_auffaelligkeiten_*, the
-    <output>_rueckfragen* of versions before 12/2026): the new outputs would sit next to identifiable files"""
-    folder, stem = os.path.split(output)
-    old = sorted(f for f in (os.listdir(folder or ".") if os.path.isdir(folder or ".") else ())
-                 if f.startswith(stem + CASE_FILE) or f.startswith(stem + "_rueckfragen"))
-    if old:
-        raise SystemExit(f"case files of an earlier run beside {output}: {', '.join(old[:3])}{', …' if len(old) > 3 else ''}; "
-                         "remove them or use another --output (monthly_matrices.py: --replace or another --output-dir)")
+refuse_earlier_case_files = dq.refuse_case_files     # also without case, and in an abandoned staging directory
 
 
 def write_outputs(output, result, delimiter=";", xlsx=False, issues=None):
@@ -1516,21 +1509,20 @@ def write_outputs(output, result, delimiter=";", xlsx=False, issues=None):
     cases = None if issues is None else case_file_paths(
         output, list(dict.fromkeys(result["entities"][1:] + [p["le"] for p in issues])))
     paths = [f"{output}.json", f"{output}.csv"] + [f"{output}.xlsx"] * xlsx + list((cases or {}).values())
-    # each file is written under a new name first and replaces an earlier one only when all are written: an error
-    # leaves the files of an earlier run as they were and removes only what this run wrote
-    part = {p: p + ".part" for p in paths}
+    # written into a private staging directory of this run, then published together (dq.install: destinations checked
+    # first, earlier files restored on an error); only the staging directory is cleaned up
+    stage = dq.staging_dir(os.path.dirname(output))
     try:
+        part = {p: os.path.join(stage, os.path.basename(p)) for p in paths}
         write_json(part[paths[0]], result)
         write_csv(part[paths[1]], result, delimiter)
         if xlsx:
             result_xlsx.write_result(part[f"{output}.xlsx"], result)
         if cases is not None:
             write_case_files({le: part[p] for le, p in cases.items()}, issues, result["labels"], delimiter)
-        for p in paths:
-            os.replace(part[p], p)
-    except BaseException:
-        remove_files(part.values())
-        raise
+        dq.install(stage, {part[p]: p for p in paths})
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
     return paths
 
 

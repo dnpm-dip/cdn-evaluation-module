@@ -582,12 +582,12 @@ class DataQualityTests(Base):
             got = [r[0] for r in db.execute("SELECT a.kennung FROM dq_zeile z JOIN dq_abfrage a USING (abfrage) WHERE z.zeitraum = ? "
                                             "GROUP BY a.abfrage ORDER BY MIN(z.nr)", [zr])]
             self.assertEqual(got, ids, zr)
-        # lines of one query_id whose texts differ (not written by the script) stay one query, with the texts of the first line
+        # lines of one query_id whose name differs (not written by the script) could be two queries shown as one: refused
+        # (test_two_queries_under_one_id_are_refused)
         odd = quality()
         line(odd, self.EXTENT, "(fehlt)")["name"] = "Diagnostic Extent, anders geschrieben"
-        _, db = self.build("--mode", "rd", self.write("odd.json", matrix() | {"data_quality": odd}))
-        self.assertEqual(db.execute("SELECT name FROM dq_abfrage WHERE kennung = ?", [self.EXTENT]).fetchall(), [("Diagnostic Extent",)])
-        self.assertEqual(db.execute("SELECT COUNT(*) FROM dq_zeile z JOIN dq_abfrage a USING (abfrage) WHERE a.kennung = ?", [self.EXTENT]).fetchone()[0], 8)
+        with self.assertRaises(SystemExit):
+            self.build("--mode", "rd", self.write("odd.json", matrix() | {"data_quality": odd}))
         template = bd.TEMPLATE.read_text(encoding="utf-8")
         self.assertIn('const dqPfad = (a) => "dq/" + encodeURIComponent(a.kennung);', template)
         self.assertNotIn('ln("dq/" + a.id)', template)
@@ -752,26 +752,38 @@ class DataQualityTests(Base):
             "a cell that is a number": lambda s: row(s)["values"].update({"LE-A": 3}),
             "an entity twice": lambda s: s["entities"].append("LE-A"),
             "an entity that is no text": lambda s: s["entities"].append(7),
+            "a note of a line that is an object": lambda s: row(s).update(note={"case": "SECRET-CASE-45"}),
+            "an item that is an object": lambda s: row(s).update(item={"case": "SECRET-CASE-46"}),
+            "a path that is an object": lambda s: row(s).update(fields=[{"case": "SECRET-CASE-47"}]),
+            "a cell of Gesamt that isn't declared": lambda s: (s["entities"].remove("Gesamt"), s["labels"].pop("Gesamt", None)),
         }
         for what, change in bad.items():
-            out = Path(self.tmp.name) / "refused.html"
             with self.assertRaises(SystemExit, msg=what) as e:
-                self.build("--mode", "rd", self.write("rd.json", matrix() | {"data_quality": changed(change)}), "--output", str(out))
+                self.build("--mode", "rd", self.write("rd.json", matrix() | {"data_quality": changed(change)}))
             self.assertIn("rd.json", str(e.exception), what)
             self.assertNotIn("SECRET", str(e.exception), what)
-            self.assertFalse(out.exists(), what)
+            self.assertFalse((self.dir / "dashboard.html").exists(), what)       # the page build() would have written
 
     def test_two_queries_under_one_id_are_refused(self):
+        def collide(section, first, second):
+            """All lines of the query `second` under the id of the query `first`"""
+            for r in section["rows"]:
+                if r["query_id"] == second:
+                    r.update(query_id=first, key=f"{first}|{r['level']}|{r['item']}|2")
+            return section
         section = quality()
-        first, second = [r for r in section["rows"] if r["kind"] in ("enum", "fill")][0], next(r for r in section["rows"] if r["kind"] == "fill")
-        self.assertNotEqual(first["kind"], second["kind"])
-        for r in section["rows"]:
-            if r["query_id"] == second["query_id"]:
-                r["query_id"] = first["query_id"]
-                r["key"] = f"{r['query_id']}|{r['level']}|{r['item']}|fill"
-        with self.assertRaises(SystemExit) as e:
-            self.build("--mode", "rd", self.write("rd.json", matrix() | {"data_quality": section}))
-        self.assertIn(first["query_id"], str(e.exception))
+        enum = next(r["query_id"] for r in section["rows"] if r["kind"] == "enum")
+        fill = next(r["query_id"] for r in section["rows"] if r["kind"] == "fill")
+        # the same sheet row, paths and kind, as two of the queries of row 23: only the name tells them apart
+        twin = quality()
+        copies = [dict(r, name=r["name"] + " (ohne Orpha-Code)", query_id=r["query_id"] + "#2",
+                       key=f"{r['query_id']}#2|{r['level']}|{r['item']}") for r in twin["rows"] if r["query_id"] == enum]
+        twin["rows"] += copies
+        self.build("--mode", "rd", self.write("rd.json", matrix() | {"data_quality": twin}))       # two ids: fine
+        for bad in (collide(section, enum, fill), collide(twin, enum, enum + "#2")):
+            with self.assertRaises(SystemExit) as e:
+                self.build("--mode", "rd", self.write("rd.json", matrix() | {"data_quality": bad}))
+            self.assertIn(enum, str(e.exception))
 
     def test_the_page_script_guards_its_exports_and_graphics(self):
         """What only a browser can run (checked there, see the README): here that the code is in the page"""
@@ -779,10 +791,12 @@ class DataQualityTests(Base):
         csv_text = template[template.index("function csvText("):][:900]
         # a text of a result is written so that a spreadsheet doesn't read it as a formula, and never ends its cell or line
         self.assertIn(r"/^[\t\r\n]|^\s*[=+\-@]/", csv_text)
+        self.assertIn(r"/^[+\-]?\d+(?:[.,]\d+)?$/", csv_text)                   # but a number written as text stays that number
         self.assertIn(r'/[";\r\n\t]/', csv_text)
         # a suppressed cell is no number for the graphic of a distribution
         table = template[template.index("function dqVerteilungTabelle("):]
         self.assertIn("!dqUnt(w) && w.wert != null", table[:1500])
+        self.assertIn('"; Skala " + dqZahl(min) + " bis " + dqZahl(max)', table[:6000])       # the scale the axis has, also below 0
 
 
 class HelperTests(unittest.TestCase):

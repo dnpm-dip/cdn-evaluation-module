@@ -99,7 +99,8 @@ with a cell under another name, a note or label that is no text, a line that is 
 under one `query_id` stops the build with the file and the reason. In the graphic of a distribution a suppressed cell
 is no number (no marker, no part of the scale), and the axis reaches below 0 for negative values (days between the
 boards). The CSV export and "Tabelle kopieren" of every view write a text so that a spreadsheet doesn't read it as a
-formula (a leading `'` before `=`, `+`, `-`, `@`, tab or line break) and quote a text with a line break of any kind.
+formula (a leading `'` before `=`, `+`, `-`, `@`, tab or line break; a number written as text, such as `-7`, stays
+as it is) and quote a text with a line break of any kind.
 
 Each source (period and data state) keeps its own section; the switches "Zeitraum" and "Datenstand" select which one
 is shown. A source without the section (a result of an older version of the scripts) shows "nicht verfügbar" for

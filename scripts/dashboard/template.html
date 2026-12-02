@@ -1864,7 +1864,7 @@ function dqVerteilungTabelle(a, g, d) {
   return [h("div", { class: "tab-wrap" }, h("table", { class: "tab dq verteilung" }, h("thead", null, h("tr", null, h("th", { scope: "col", class: "fest" }, "LE"),
     h("th", { scope: "col", class: "r", "data-tipp": "Basis: Zahl der Einheiten (" + (g.bezug || g.ebene) + ")" }, "n"), band ? h("th", { scope: "col", class: "dq-spur" }, "Quartile, Median") : null,
     g.zeilen.map((z) => h("th", { scope: "col", class: "r" }, z.wert)))), tb)),
-    band ? h("p", { class: "klein muted", style: "margin-top:8px" }, "Band = 1. bis 3. Quartil, Punkt = Median, Strich = Median aller LE; Skala 0 bis " + dqZahl(max) + ".") : null];
+    band ? h("p", { class: "klein muted", style: "margin-top:8px" }, "Band = 1. bis 3. Quartil, Punkt = Median, Strich = Median aller LE" + "; Skala " + dqZahl(min) + " bis " + dqZahl(max) + ".") : null];
 }
 /* Kurzfassung einer Abfrage über alle LE (Spalte Gesamt) für die Liste der Abfragen */
 function dqKurz(a, d) {
@@ -2062,7 +2062,8 @@ function csvText(spalten, zeilen, trenner) {
     if (typeof v === "number") return String(v).replace(".", ",");
     /* ein Text einer Auswertung: mit führendem ' , wenn eine Tabellenkalkulation ihn sonst als Formel läse; in
        Anführungszeichen, wenn er Zelle oder Zeile beenden könnte (auch ein einzelnes CR) */
-    const roh = String(v), s = /^[\t\r\n]|^\s*[=+\-@]/.test(roh) ? "'" + roh : roh;
+    const roh = String(v), zahl = /^[+\-]?\d+(?:[.,]\d+)?$/.test(roh);     /* eine als Text gelieferte Zahl (-7) bleibt diese Zahl */
+    const s = !zahl && /^[\t\r\n]|^\s*[=+\-@]/.test(roh) ? "'" + roh : roh;
     return /[";\r\n\t]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
   };
   return [spalten.map(f).join(trenner)].concat(zeilen.map((z) => z.map(f).join(trenner))).join("\r\n");

@@ -760,13 +760,18 @@ def quality_section(d, path):
         raise bad("notes must be a list of texts")
     if not isinstance(s.get("labels", {}), dict) or not all(isinstance(v, str) for v in s.get("labels", {}).values()):
         raise bad("labels must be texts")
+    texts = ("key", "query_id", "section", "content", "name", "query", "kind", "level", "base_label", "item", "unit", "special", "stat", "note")
     for n, r in enumerate(s["rows"], 1):
         if not isinstance(r, dict):
             raise bad(f"line {n} is no object")
+        fields = r.get("fields")
+        if (not all(r.get(k) is None or isinstance(r[k], str) for k in texts) or isinstance(r.get("sheet_row"), (dict, list))
+                or not (fields is None or isinstance(fields, str) or (isinstance(fields, list) and all(isinstance(p, str) for p in fields)))):
+            raise bad(f"line {n}: its texts (name, item, note, fields ...) must be texts")
         values = r.get("values")
         if values is not None and not (isinstance(values, dict) and all(isinstance(v, dict) for v in values.values())):
             raise bad(f"line {n}: values must be null or an object of cells")
-        other = sorted(set(values or ()) - set(entities) - {TOTAL})
+        other = sorted(set(values or ()) - set(entities))
         if other:
             raise bad(f"line {n}: cells of {len(other)} columns that aren't among its entities")
     return s if s["rows"] else None
@@ -849,10 +854,10 @@ def insert_quality(db, run, s, queries):
     for nr, r in enumerate(lines, 1):
         query = own.setdefault(r["query_id"], (r["query_id"], r["sheet_row"], r["section"], r["content"], r["name"], r["query"],
                                                json.dumps(r["fields"], ensure_ascii=False), r["kind"]))
-        if (query[1], query[6], query[7]) != (r["sheet_row"], json.dumps(r["fields"], ensure_ascii=False), r["kind"]):
+        if query[1:5] + query[6:] != (r["sheet_row"], r["section"], r["content"], r["name"], json.dumps(r["fields"], ensure_ascii=False), r["kind"]):
             # two queries under one id would be shown as one, the cells of the second under the heading of the first
             raise SystemExit(f"{run['path']}: data_quality: the query_id {r['query_id']!r} is used for two queries "
-                             f"({query[7]}, sheet row {query[1]} and {r['kind']}, sheet row {r['sheet_row']})")
+                             f"({query[7]} {query[4]!r}, sheet row {query[1]} and {r['kind']} {r['name']!r}, sheet row {r['sheet_row']})")
         if query not in queries:
             queries[query] = len(queries) + 1
             db.execute("INSERT INTO dq_abfrage VALUES (?,?,?,?,?,?,?,?,?)", (queries[query],) + query)

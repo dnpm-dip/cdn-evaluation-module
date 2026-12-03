@@ -158,6 +158,17 @@ class RunTests(unittest.TestCase):
         self.assertEqual(list(results), ["dnpm_2025-11", "dnpm_2025-12", "dnpm_gesamt"])
         self.assertEqual(results["dnpm_gesamt"]["time_series"]["periods"], ["2025-11", "2025-12"])
 
+    def test_the_oncology_cross_tables_of_entity_and_sequencing_per_quarter(self):
+        results, _ = self.oncology(3)
+        lung = "Lunge (C33-C34)"
+        for name, result in results.items():
+            values = {(r["section"], r["item"]): r["values"] for r in result["rows"]}
+            wgs = values[(dnt.BY_LIBRARY, f"{lung}: WGS")]
+            self.assertEqual((wgs["Gesamt"]["value"], wgs["Gesamt"]["base"], wgs["LE-B"]["value"]), (3, 3, 1), name)
+            germline = values[(dnt.GERMLINE, f"{lung}: WGS oder lrWGS, Keimbahnvariante berichtet (genomicSource germline)")]
+            self.assertEqual((germline["Gesamt"]["value"], germline["Gesamt"]["base"]), (0, 3), name)
+        self.assertEqual(dnt.series(results["dnpm_gesamt"], dnt.GERMLINE, f"{lung}: WGS oder lrWGS", "2025-Q4"), 3)
+
     def test_the_option_rueckfragen_per_le_is_accepted_and_has_no_effect(self):
         entries = [{"case": "c0", "submittedAt": "2025-11-03T10:00:00", "site": "LE-A",      # GFK1 after the submission
                     "content": rdt.datenkranz("t0", submitted="2025-11-03", gfk1="2025-11-10", plan_date="2025-11-11")}]

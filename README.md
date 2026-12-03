@@ -280,6 +280,14 @@ variants and recommendations are those of the last state described above, while 
 latest submission and the recommendations of all submissions. The columns are the LEs of the matrix: submissions
 (rows 6 and 7) of an LE without a case or plausibility check in the period are in Gesamt only. It is exact, except the two
 lines of row 23 named above in the RD result.
+A line of the section says what it is for programs, so that none has to read the German labels (`"format": 2` of
+the section): `query_id` (stable id of the query: sheet row, kind and first path), `fields` (the paths, as list),
+`kind`, `level`, `base_label`, `item`, `values` per LE, and the marks `stat` (a statistic of a distribution:
+`at_least_one`, `sum`, `mean`, `median`, `q1`, `q3`, `min`, `max`), `special` (a line that is no value of the field:
+`missing`, `other` for the pooled rare values, `empty_list`, `not_simple`, `not_readable`, `no_change`, `no_previous`,
+`no_changes`, `not_available`), `per_case` (the second fill-rate line of a field in a list), `in_schema` (a value:
+whether the schema has it; `null` for a special line and for a field without a list of values) and
+`by_diagnosis_code`. The CSV and the workbook are unchanged by these keys.
 Tests: `python3 -m unittest discover -s scripts/data_quality_mvh`.
 
 The RD and oncology matrices for a whole period together with one matrix per calendar quarter (one evaluation

@@ -34,8 +34,8 @@ What is counted
 - A fill rate counts the field the line names: a variant has "genes[].code" if one of its genes has a
   code, not if it has a list of genes.
 - Values of the export: an enum field lists the values of the schema, then values the schema doesn't
-  know, but these only if they occur in at least three cases of the period (submissions for the
-  submission types), cut to 60 characters, and never objects or lists; the others are counted together
+  know, but these only if they occur in at least three cases of the period, cut to 60 characters,
+  and never objects or lists; the others are counted together
   as "(andere Werte, jeweils weniger als 3-mal)". Such a value could be anything, also an identifier
   put into the wrong field, and the lines go to every LE.
 - Malformed submissions (a text where an object belongs, null in a list) are counted as far as they
@@ -177,6 +177,7 @@ class Field:
     base: str = None          # "Bezug", if not those of the paths
     initial: bool = False     # evaluated in the state of the initial submission instead of the last state
     by_code: bool = False     # counts and base depend on the diagnosis codes of the cases (see "No suppression" above)
+    id: str = ""              # stable id of the query ("query_id" of its lines), set by fields()
     note: str = ""
 
     def __post_init__(self):
@@ -403,6 +404,13 @@ def fields():
           ("noFindings", "malignoma", "unclear")),
         O(109, "Preventive Measures", "preventiveMeasures (Plan) je Fall", "Anzahl/Fall", DIST, "plan.preventiveMeasures[]"),
     ]
+    # the id of a query: sheet row, kind and first path, which don't change with the wording of its name; queries
+    # that agree in all three are numbered in the order above (so a new one goes after them)
+    seen = Counter()
+    for f in out:
+        f.id = f"{f.row}.{f.kind}.{f.paths[0] if f.paths else '-'}"
+        seen[f.id] += 1
+        f.id += f"#{seen[f.id]}" if seen[f.id] > 1 else ""
     return out
 
 
@@ -576,6 +584,8 @@ def label(value):
     text = value if isinstance(value, str) else json.dumps(value)
     if not text.strip():
         return "(leer)"
+    if text in SPECIAL or text == "(leer)":
+        return f'"{text}"'      # a value that reads like one of the lines that are no values (a site's "(fehlt)") stays a value
     return text if len(text) <= 60 else text[:60] + "…"
 
 
@@ -840,6 +850,17 @@ class Evaluation:
                 changes = changed_paths(flatten(contents[n - 1]), flatten(content)) or [NO_CHANGE] if n else [NO_PREVIOUS]
                 self.count(periods, le, {(i, False, value): 1 for value in [BASE] + changes})
 
+        # in how many episodes a submission type the schema doesn't know occurs (row 6), per period of its submissions,
+        # whatever the period of the case: section lists it from MIN_SHOWN episodes on (three submissions of one case
+        # are one case)
+        i, seen = self.index[TYPES], set()
+        for n, kind in enumerate(types):
+            value = label(kind)
+            for period in self.periods(dates[n]) if value not in self.fields[i].known and value not in SPECIAL else ():
+                if (period, value) not in seen:
+                    seen.add((period, value))
+                    self.count((period,), le, {(i, None, value): 1})
+
         # the case: dated by its earliest initial submission, of equal dates the first sent (as
         # dnpm_evaluation_matrix.initial_submission); without one the episode is no case
         if initial == EARLIEST:
@@ -895,22 +916,28 @@ class Evaluation:
         def of(counts, entity):
             return sum(counts.values()) if entity == TOTAL else counts.get(entity, 0)
 
-        def add(i, f, level="", base="", item="", cells=None, unit="", schema=None, note=None):
-            rows.append({"key": f"{i}|{level}|{item}", "sheet_row": f.row, "section": f.section, "content": f.content,
-                         "name": f.name, "query": f.result, "fields": ", ".join(f.paths), "kind": f.kind, "level": level,
-                         "base_label": base, "item": item, "unit": unit, "in_schema": schema, "by_diagnosis_code": f.by_code,
-                         "values": cells, "note": f.note if note is None else note})
+        def add(i, f, level="", base="", item="", cells=None, unit="", note=None, **marks):
+            """A line. Besides the texts for people it says what it is for programs, so that none has to read the
+            German labels: query_id (the query), fields (the paths, as list), and the marks stat (a statistic of a
+            distribution, STATS), special (a line that is no value of the field, SPECIALS), per_case (the second
+            fill-rate line of a field in a list), in_schema (a value: whether the schema has it; None for a special
+            line and for a field without a list of values)"""
+            rows.append({"key": f"{f.id}|{level}|{item}", "query_id": f.id, "sheet_row": f.row, "section": f.section,
+                         "content": f.content, "name": f.name, "query": f.result, "fields": list(f.paths), "kind": f.kind,
+                         "level": level, "base_label": base, "item": item, "unit": unit, "in_schema": None, "special": None,
+                         "stat": None, "per_case": False, **marks, "by_diagnosis_code": f.by_code, "values": cells,
+                         "note": f.note if note is None else note})
 
-        def shares(i, f, level, base, item, counts, bases, schema=None):
+        def shares(i, f, level, base, item, counts, bases, **marks):
             add(i, f, level, base, item, {e: {"value": of(counts, e), "base": of(bases, e), "percent": percent(of(counts, e), of(bases, e))}
-                                          for e in entities}, "Anzahl", schema)
+                                          for e in entities}, "Anzahl", **marks)
 
         for i, f in enumerate(self.fields):
             level, base = f.unit()
             counts = table.get((i, False), {})
             bases = counts.get(BASE, Counter())
             if f.kind == NOT_AVAILABLE:
-                add(i, f, item="nicht verfügbar")
+                add(i, f, item="nicht verfügbar", special="not_available")
             elif f.kind == PERIOD:
                 add(i, f, item=period, note=f"{self.start or 'Anfang'} bis {self.end or 'Ende'} (exklusiv); Fälle nach dem Datum "
                     "ihrer frühesten Erstmeldung, Einreichungen (Zeilen 6 und 7) nach ihrem Datum")
@@ -919,33 +946,42 @@ class Evaluation:
                 if f.in_list:
                     per_case = table.get((i, True), {})
                     shares(i, f, "Fall", f"Fälle, die {base} haben", PRESENT_ANY, per_case.get(PRESENT, Counter()),
-                           per_case.get(BASE, Counter()))
+                           per_case.get(BASE, Counter()), per_case=True)
             elif f.kind == DIST:
                 numbers = {e: sorted(Counter({n: of(units, e) for n, units in counts.items()}).elements()) for e in entities}
                 if not f.get:       # a count per unit: the units with at least one, and the sum
                     add(i, f, level, base, AT_LEAST_ONE, {e: {"value": sum(n > 0 for n in v), "base": len(v),
                                                              "percent": percent(sum(n > 0 for n in v), len(v))}
-                                                         for e, v in numbers.items()}, "Anzahl")
-                    add(i, f, level, base, SUM, {e: {"value": sum(v), "base": len(v), "percent": None} for e, v in numbers.items()}, SUM)
+                                                         for e, v in numbers.items()}, "Anzahl", stat=STATS[AT_LEAST_ONE])
+                    add(i, f, level, base, SUM, {e: {"value": sum(v), "base": len(v), "percent": None} for e, v in numbers.items()},
+                        SUM, stat=STATS[SUM])
                 stats = {e: distribution(v) for e, v in numbers.items()}
                 for k, name in enumerate(STATISTICS):
                     add(i, f, level, base, name, {e: {"value": stats[e][k], "base": len(numbers[e]), "percent": None}
-                                                 for e in entities}, "Statistik")
+                                                 for e in entities}, "Statistik", stat=STATS[name])
             else:
                 # a value the schema doesn't know could be anything, also an identifier put into the wrong field: it is
-                # listed only if it occurs in MIN_SHOWN cases (submissions for their types) of the period over all LEs
-                cases = table.get((i, None), {}) if f.kind == ENUM else counts if f.kind == TYPES else None
+                # listed only if it occurs in MIN_SHOWN cases of the period over all LEs
+                cases = table.get((i, None), {}) if f.kind in (ENUM, TYPES) else None
                 rare = [v for v in counts if v != BASE and v not in f.known and v not in SPECIAL
                         and sum(cases.get(v, Counter()).values()) < MIN_SHOWN] if cases is not None else []
                 if rare:
                     counts[OTHER] = sum((counts.pop(v) for v in rare), Counter())
                 for value in ordered(f, counts):
-                    shares(i, f, level, base, value, counts.get(value, Counter()), bases,
-                           False if value == OTHER else None if value in SPECIAL else value in f.known if f.known else None)
-        return {"sheet": SHEET, "entities": entities, "labels": labels, "rows": rows, "notes": list(NOTES)}
+                    # the pooled rare values are values the schema doesn't have; the other special lines are no values
+                    schema = False if value == OTHER else None if value in SPECIALS or not f.known else value in f.known
+                    shares(i, f, level, base, value, counts.get(value, Counter()), bases, in_schema=schema,
+                           special=SPECIALS.get(value))
+        return {"format": FORMAT, "sheet": SHEET, "entities": entities, "labels": labels, "rows": rows, "notes": list(NOTES)}
 
 
 SPECIAL = (OTHER, EMPTY_LIST, NOT_SIMPLE, NOT_READABLE, MISSING, NO_CHANGE, NO_PREVIOUS, NO_CHANGES)
+# what a line is, for programs reading a section ("special" and "stat" of a line); FORMAT 2 has them, and
+# "query_id", "per_case" and "fields" as a list
+FORMAT = 2
+SPECIALS = {OTHER: "other", EMPTY_LIST: "empty_list", NOT_SIMPLE: "not_simple", NOT_READABLE: "not_readable", MISSING: "missing",
+            NO_CHANGE: "no_change", NO_PREVIOUS: "no_previous", NO_CHANGES: "no_changes"}
+STATS = dict(zip((AT_LEAST_ONE, SUM) + STATISTICS, ("at_least_one", "sum", "mean", "median", "q1", "q3", "min", "max")))
 NOT_SUPPRESSED = ("Keine Unterdrückung kleiner Zahlen: der Abschnitt hat keine Zeile je Diagnosecode. Nur für die Datenknoten "
                   "und den jeweiligen LE bestimmt.")
 SHEET = "Daten Qualitätsabfragen und Statistik.V4sb_cs30112026.xlsx, Blatt Datenqualität_KDK"
@@ -1042,7 +1078,8 @@ def write_csv(path, section, entities=None, delimiter=";", notes=()):
                          "Bemerkung"])
         for r in section["rows"]:
             cells = [number(r["values"][e][k]) if r["values"] else "" for e in entities for k in ("value", "base", "percent")]
-            writer.writerow([r["section"], r["sheet_row"], r["content"], r["name"], r["query"], r["fields"], r["level"],
+            fields = ", ".join(r["fields"]) if isinstance(r["fields"], list) else r["fields"]    # a list since format 2
+            writer.writerow([r["section"], r["sheet_row"], r["content"], r["name"], r["query"], fields, r["level"],
                              r["base_label"], text_cell(r["item"]), *cells, r["note"]])
         for note in notes:
             writer.writerow(["Export", "", "", "", "", "", "", "", "", *[""] * 3 * len(entities), note])

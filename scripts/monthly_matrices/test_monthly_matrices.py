@@ -345,7 +345,9 @@ class OutputTests(unittest.TestCase):
             with open(os.path.join(tmp, "out", "rd", "rd_gesamt.json"), encoding="utf-8") as f:
                 result = json.load(f)
         self.assertEqual(rdt.get(result, "Fälle", "Fallzahl gesamt (Episoden mit Erstmeldung)"), 2)
-        self.assertEqual(rdt.get(result, "Fälle", "Episoden ohne Erstmeldung (nicht in den Fällen)"), 1)
+        # undated, it belongs to no period and so to a run without --from/--until only (02.12.2026), not to the
+        # total of the periods
+        self.assertEqual(rdt.get(result, "Fälle", "Episoden ohne Erstmeldung (nicht in den Fällen)"), 0)
 
 
 class WriteTests(unittest.TestCase):
@@ -372,7 +374,7 @@ class WriteTests(unittest.TestCase):
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(entries, f)
             with redirect_stderr(StringIO()):
-                mm.main([path, "--reference-date", "2026-12-31", "--output-dir", out, "--rueckfragen-per-le"])
+                mm.main([path, "--reference-date", "2026-12-31", "--output-dir", out, "--rueckfragen-per-le", "--min-cell", "5"])
             names = sorted(os.listdir(os.path.join(out, "rd")))
             self.assertEqual([n for n in names if n.endswith(".json")],
                              ["rd_2026-Q1.json", "rd_2026-Q2.json", "rd_2026-Q3.json", "rd_2026-Q4.json", "rd_gesamt.json"])
@@ -410,7 +412,7 @@ class WriteTests(unittest.TestCase):
                 json.dump(entries, f)
             with mock.patch.object(rd, "write_outputs", failing), self.assertRaises(OSError), redirect_stderr(StringIO()):
                 mm.main([path, "--matrix", "rd", "--reference-date", "2026-12-31", "--output-dir", out])
-            self.assertEqual(os.listdir(os.path.join(out, "rd")), [])
+            self.assertEqual(os.listdir(out), [])         # nothing of the run, not even its folders or staging directory
 
 
 class RunJointTests(unittest.TestCase):

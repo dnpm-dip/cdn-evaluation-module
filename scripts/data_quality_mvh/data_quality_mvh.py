@@ -33,11 +33,12 @@ What is counted
 - Research consents (rows 11 to 14) are evaluated in the state of the initial submission.
 - A fill rate counts the field the line names: a variant has "genes[].code" if one of its genes has a
   code, not if it has a list of genes.
-- Values of the export: an enum field lists the values of the schema, then values the schema doesn't
-  know, but these only if they occur in at least three cases of the period, cut to 60 characters,
-  and never objects or lists; the others are counted together
-  as "(andere Werte, jeweils weniger als 3-mal)". Such a value could be anything, also an identifier
-  put into the wrong field, and the lines go to every LE.
+- Values of the export: an enum field lists the values of the schema only. Every value the schema
+  doesn't know is counted in the line "(Wert nicht im Schema)", whatever its frequency, and a second line
+  gives the number of distinct such values, never their texts: such a value could be anything, also an
+  identifier put into the wrong field, and the lines go to every LE (decision of the data holders,
+  02.12.2026). Likewise a changed field of row 7 whose path has a key the schema doesn't have (SCHEMA_KEYS)
+  is counted as "(Feld nicht im Schema)".
 - Malformed submissions (a text where an object belongs, null in a list) are counted as far as they
   can be read and never stop the evaluation.
 - LE is metaData.submission.submitterId (of the last state for a case).
@@ -46,7 +47,7 @@ No suppression of small counts: by the rule of the project only rows by diagnosi
 suppressed, and this script has no row per diagnosis code. Two lines of row 23 (noMatchingCodeExists
 of the cases without Orpha code, and of those with fewer than three code systems) depend on which
 codes a case has; they are marked (Field.by_code, "by_diagnosis_code" in a section), and
-rd_evaluation_matrix.py suppresses them in its result as it suppresses its own Orphacode rows. This
+rd_evaluation_matrix.py with --min-cell N suppresses them in its result as its own Orphacode rows. This
 script writes them as they are. The files are meant for the data nodes and the LE concerned.
 
 Output: a CSV (";"-separated, UTF-8 with BOM, for Excel) with one line per field and value. With
@@ -65,6 +66,7 @@ import os
 import re
 import statistics
 import sys
+import tempfile
 from collections import Counter
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
@@ -83,7 +85,29 @@ RARE, ONCO = ("rare",), ("oncological", "hereditary")     # metaData.submission.
 
 TOTAL, WHOLE = "Gesamt", "gesamt"
 BASE = ("Basis",)           # internal: the units a field was counted for; no text, so no value of the export equals it
-MIN_SHOWN = 3               # a value the schema doesn't know is listed from this many cases on, see OTHER
+# the keys of the Datenkranz (BfArM schema MVGenomseq_KDK) the outputs may name; any other key is "(Feld nicht im Schema)"
+SCHEMA_KEYS = frozenset("""
+acmgClass acmgCriteria additionalClassification additionalDiagnoses addressAGS alt birthDate carePlanOd
+carePlanRd case cdnaChange change chromosome clinicalDataNodeId clinicalManagementDescriptions
+clinicalManagementRecommended cnvType code coding complexBiomarkers complexVariants copyNumberVariants
+counsellingRecommended coverageType date deathDate decisionToInclude description diagnoses diagnosisEstablished
+diagnosisGmfcs diagnosisOd diagnosisRd diagnosticAssessment diagnosticDate diagnosticExtent diagnosticResult
+diseaseProgression diseaseType display dnaChange domain ecogPerformanceStatusScore end endPosition evidenceLevel
+evidenceLevelDetails expressionVariants followUp followUpDate followUpOds followUpRds gdnaChange gender gene
+genes genomicDataCenterId genomicSource genomicStudyType genomicTestType germlineDiagnoses
+germlineDiagnosisConfirmed grading histology hospitalizationDuration hospitalizationPeriods hrdHigh id
+identifier intention interventionRecommended key lastContactDate libraryType localization loh lstHigh
+mainDiagnosis metaData metachroneDiagnoses modeOfInheritance molecular molecularBoardDecisionDate mvConsent name
+noMatchingCodeExists noScopeJustification otherRecommendations period phenotypes plan ploidy presentationDate
+preventiveMeasureResult preventiveMeasures priorDiagnostics priorProcedures priorRds priority proteinChange
+provision reEvaluationRecommended recommendedStudies recommendedSystemicTherapies recommendedTherapies ref
+reference register researchConsents resourceType sbsSignatures schemaVersion scope segregationAnalysis
+simpleVariants smallVariants start startPosition status strategy structuralVariants studyRecommended submission
+submitterId substances symptomOnsetDate system taiHigh tanC terminationReasonOBDS text therapeuticStrategy
+therapies therapyEndDate therapyRecommended therapyResponse therapyResponseDate therapyStartDate tmb
+tnmClassifications topography transcriptId treatmentType type value variantTypes variants version vitalStatus
+zseContactDate zygosity
+""".split())
 EARLIEST = "earliest"       # Evaluation.episode: the case is dated by its earliest initial submission
 MISSING     = "(fehlt)"
 EMPTY_LIST  = "(leere Liste)"
@@ -91,7 +115,9 @@ PRESENT     = "Eingabe"
 NOT_PRESENT = "keine Eingabe"
 PRESENT_ANY = "Eingabe in mindestens einem Eintrag"
 NOT_SIMPLE  = "(kein einfacher Wert)"
-OTHER       = "(andere Werte, jeweils weniger als 3-mal)"
+OTHER       = "(Wert nicht im Schema)"            # every value the schema doesn't have, pooled
+UNKNOWN_DISTINCT = "(Anzahl verschiedener Werte nicht im Schema)"     # how many distinct ones: a number, no text
+UNKNOWN_FIELD = "(Feld nicht im Schema)"            # a changed field (row 7) with a key the schema doesn't have
 NOT_READABLE = "(nicht auswertbar)"
 NO_CHANGE   = "(keine Änderung)"
 NO_PREVIOUS = "(keine vorherige Submission im Export)"
@@ -472,17 +498,26 @@ class Export:
             self.notes = header.get("notes", [])
             buf = buf[m.end():]
 
-            pos = 0
+            pos, after_row, after_comma = 0, False, False
             while True:
                 while True:
-                    while pos < len(buf) and buf[pos] in " \t\r\n,":
+                    while pos < len(buf) and buf[pos] in " \t\r\n":
                         pos += 1
                     if pos < len(buf) or not more():
                         break
                 if pos >= len(buf):
                     raise ValueError(f"{self.path}: unexpected end of file in the rows")
                 if buf[pos] == "]":
+                    if after_comma:
+                        raise ValueError(f"{self.path}: a comma before the end of the rows")
                     break
+                if after_row:       # exactly one comma between two rows
+                    if buf[pos] != ",":
+                        raise ValueError(f"{self.path}: ',' or ']' expected after a row")
+                    pos, after_row, after_comma = pos + 1, False, True
+                    continue
+                if buf[pos] == ",":
+                    raise ValueError(f"{self.path}: a comma where a row belongs")
                 try:
                     row, end = decoder.raw_decode(buf, pos)
                 except json.JSONDecodeError:
@@ -490,12 +525,16 @@ class Export:
                         continue
                     raise
                 yield row
-                buf, pos = buf[end:], 0
+                buf, pos, after_row, after_comma = buf[end:], 0, True, False
 
             # the rest (failures, notes, collection) is small: the remainder of the JSON, with
             # the table of the rows reopened
             rest = buf[pos + 1:] + f.read()
         tail = self._parse('{"tables":[{"rows":0' + rest, "end")
+        names = [t.get("name") for t in tables + tail.get("tables", [])[1:] if isinstance(t, dict)]
+        twice = sorted({str(n) for n in names if names.count(n) > 1})
+        if twice:       # which of them would count?
+            raise ValueError(f"{self.path}: table(s) {', '.join(twice)} more than once, not a result of export-datenkranz")
         failures = next((t for t in tail.get("tables", []) if t.get("name") == "failures"), {"rows": []})
         self.failures = len(failures.get("rows", []))
         self.notes = tail.get("notes", self.notes)
@@ -545,16 +584,18 @@ def parse_date(s):
         return None
 
 
-def submitted_order(submitted_at):
-    """The sort key of a submission by submittedAt, parsed (time zones to UTC), else as text after the parsed
-    ones: as the matrix scripts order the submissions of an episode"""
+def submitted_order(submitted_at, content=None):
+    """The sort key of a submission by submittedAt, parsed (time zones to UTC); without a readable submittedAt by
+    metaData.submission.date of the content (its start), and only without that too as text after the dated ones: as
+    the matrix scripts order the submissions of an episode"""
     try:
         t = datetime.fromisoformat(str(submitted_at).replace("Z", "+00:00"))
         if t.tzinfo is not None:
             t = t.astimezone(timezone.utc).replace(tzinfo=None)
         return (0, t, "")
     except ValueError:
-        return (1, datetime.min, str(submitted_at))
+        d = parse_date(dig(content, "metaData", "submission", "date"))
+        return (0, datetime(d.year, d.month, d.day), "") if d else (1, datetime.min, str(submitted_at))
 
 
 def percent(n, base):
@@ -572,9 +613,8 @@ def distribution(values):
 
 
 def label(value):
-    """A value as line of the output. A value the schema doesn't know is shown as it is, but only a simple one, its
-    first 60 characters, and only if it occurs in MIN_SHOWN cases (section): the lines go to every LE, and a misplaced
-    object, free text or identifier of a case isn't theirs to see"""
+    """A value as it is counted: a simple value as text (its first 60 characters), objects and lists as NOT_SIMPLE. A
+    value the schema doesn't know is never shown: pooled counts it as OTHER"""
     if value is None:
         return MISSING
     if isinstance(value, bool):
@@ -607,7 +647,9 @@ def last_state(contents):
     composes it: the latest submission, with molecular of the latest submission that has one, the plan of the
     latest submission whose plan has content (a follow-up or partial submission may come without, or with an
     empty care plan), and the follow-up entries of all submissions, each once (a node may send only the latest
-    one with each submission)
+    one with each submission). A follow-up event is its followUpDate within the episode: a later submission's version (a
+    correction) replaces an earlier one (decision of the data holders, 02.12.2026); an entry without one is an event of
+    its own. A later submission without molecular or plan (also a correction) leaves them unchanged.
     """
     state = dict(contents[-1])
     state["molecular"] = next((c["molecular"] for c in reversed(contents) if isinstance(c.get("molecular"), dict)), None)
@@ -617,7 +659,9 @@ def last_state(contents):
     for content in contents:
         for name, entries in (content.get("followUp") if isinstance(content.get("followUp"), dict) else {}).items():
             for entry in items(entries):
-                follow_ups.setdefault(name, {}).setdefault(json.dumps(entry, sort_keys=True), entry)
+                given = entry.get("followUpDate") if isinstance(entry, dict) else None
+                event = ("date", given) if isinstance(given, str) and given else ("entry", json.dumps(entry, sort_keys=True))
+                follow_ups.setdefault(name, {})[event] = entry
     state["followUp"] = {name: list(entries.values()) for name, entries in follow_ups.items()}
     return state
 
@@ -637,9 +681,24 @@ def flatten(node, path="", out=None):
     return out
 
 
+def schema_path(path):
+    """A path of the export as it is if every key of it is one of the schema (SCHEMA_KEYS), else UNKNOWN_FIELD: a key
+    can be anything, also an identifier"""
+    return path if all(segment.replace("[]", "") in SCHEMA_KEYS for segment in path.split(".")) else UNKNOWN_FIELD
+
+
+def pooled(f, value, counts, i):
+    """A value as counted: one of the schema (f.known) or a special line as it is, any other as OTHER; the other
+    values are tallied apart as (i, "u", value), only to count how many distinct ones there are (UNKNOWN_DISTINCT)"""
+    if value in f.known or value in SPECIAL or value == BASE:
+        return value
+    counts[(i, "u", value)] += 1
+    return OTHER
+
+
 def changed_paths(previous, current):
     paths = (set(previous) | set(current)) - DIFF_IGNORED
-    return sorted(p for p in paths if previous.get(p) != current.get(p))
+    return sorted({schema_path(p) for p in paths if previous.get(p) != current.get(p)})
 
 
 # the classes of the fields with `get`
@@ -766,7 +825,7 @@ def observe(f, state, counts, i):
     if f.get:
         for value in f.get(state):
             counts[(i, False, BASE)] += 1
-            counts[(i, False, value)] += 1
+            counts[(i, False, pooled(f, value, counts, i) if f.kind == ENUM else value)] += 1
         return
     units = any_filled = 0
     for container, leaf, many in f.split:
@@ -778,10 +837,11 @@ def observe(f, state, counts, i):
                 any_filled += present
                 counts[(i, False, PRESENT)] += present
             elif many and isinstance(value, list):
-                for v in {label(v) for v in value} or [EMPTY_LIST]:
+                # pooled before the values of the unit are taken once: two unknown values of one unit are one OTHER
+                for v in {pooled(f, label(v), counts, i) for v in value} or [EMPTY_LIST]:
                     counts[(i, False, v)] += 1
             else:
-                counts[(i, False, label(value))] += 1
+                counts[(i, False, pooled(f, label(value), counts, i))] += 1
     counts[(i, False, BASE)] += units
     if f.kind == FILL and f.in_list and units:
         counts[(i, True, BASE)] += 1
@@ -824,8 +884,9 @@ class Evaluation:
         if meta.get("submitterId"):
             self.submitters.setdefault(le, set()).add(str(meta["submitterId"]))
         i = self.index[TYPES]
-        self.count(self.periods(submitted or parse_date(meta.get("date"))), le,
-                   {(i, False, BASE): 1, (i, False, label(meta.get("type"))): 1})
+        counts = Counter({(i, False, BASE): 1})
+        counts[(i, False, pooled(self.fields[i], label(meta.get("type")), counts, i))] += 1
+        self.count(self.periods(submitted or parse_date(meta.get("date"))), le, counts)
 
     def les(self, period=WHOLE):
         """The LEs with a submission or an episode in the period"""
@@ -847,19 +908,10 @@ class Evaluation:
         for n, content in enumerate(contents):
             periods = self.periods(dates[n]) if types[n] in ("correction", "addition") else ()
             if periods:
-                changes = changed_paths(flatten(contents[n - 1]), flatten(content)) or [NO_CHANGE] if n else [NO_PREVIOUS]
+                # the effective states before and after it (last_state): a field the submission omits isn't changed
+                changes = (changed_paths(flatten(last_state(contents[:n])), flatten(last_state(contents[:n + 1]))) or [NO_CHANGE]
+                           if n else [NO_PREVIOUS])
                 self.count(periods, le, {(i, False, value): 1 for value in [BASE] + changes})
-
-        # in how many episodes a submission type the schema doesn't know occurs (row 6), per period of its submissions,
-        # whatever the period of the case: section lists it from MIN_SHOWN episodes on (three submissions of one case
-        # are one case)
-        i, seen = self.index[TYPES], set()
-        for n, kind in enumerate(types):
-            value = label(kind)
-            for period in self.periods(dates[n]) if value not in self.fields[i].known and value not in SPECIAL else ():
-                if (period, value) not in seen:
-                    seen.add((period, value))
-                    self.count((period,), le, {(i, None, value): 1})
 
         # the case: dated by its earliest initial submission, of equal dates the first sent (as
         # dnpm_evaluation_matrix.initial_submission); without one the episode is no case
@@ -883,11 +935,6 @@ class Evaluation:
                     except Exception:   # a value of a type no field has: the case counts as not readable there, the run goes on
                         found = Counter() if f.kind == DIST else Counter({(i, False, BASE): 1, (i, False, NOT_READABLE): f.kind == ENUM})
                     counts.update(found)
-            # in how many cases a value the schema doesn't know occurs: section lists it from MIN_SHOWN cases on
-            for i, per_case, value in list(counts):
-                f = self.fields[i]
-                if f.kind == ENUM and per_case is False and value != BASE and value not in f.known and value not in SPECIAL:
-                    counts[(i, None, value)] = 1
         self.count(periods, le, counts)
 
     def found_periods(self):
@@ -960,27 +1007,27 @@ class Evaluation:
                     add(i, f, level, base, name, {e: {"value": stats[e][k], "base": len(numbers[e]), "percent": None}
                                                  for e in entities}, "Statistik", stat=STATS[name])
             else:
-                # a value the schema doesn't know could be anything, also an identifier put into the wrong field: it is
-                # listed only if it occurs in MIN_SHOWN cases of the period over all LEs
-                cases = table.get((i, None), {}) if f.kind in (ENUM, TYPES) else None
-                rare = [v for v in counts if v != BASE and v not in f.known and v not in SPECIAL
-                        and sum(cases.get(v, Counter()).values()) < MIN_SHOWN] if cases is not None else []
-                if rare:
-                    counts[OTHER] = sum((counts.pop(v) for v in rare), Counter())
+                # the values the schema doesn't have are pooled when counted (pooled): never a text of the export here
                 for value in ordered(f, counts):
-                    # the pooled rare values are values the schema doesn't have; the other special lines are no values
+                    # the pooled values are values the schema doesn't have; the other special lines are no values
                     schema = False if value == OTHER else None if value in SPECIALS or not f.known else value in f.known
                     shares(i, f, level, base, value, counts.get(value, Counter()), bases, in_schema=schema,
                            special=SPECIALS.get(value))
+                unknown = table.get((i, "u"), {})
+                if unknown:     # how many distinct values the schema doesn't have, per column: a number only
+                    add(i, f, level, base, UNKNOWN_DISTINCT,
+                        {e: {"value": sum(1 for at in unknown.values() if of(at, e)), "base": None, "percent": None} for e in entities},
+                        "Anzahl", special=SPECIALS[UNKNOWN_DISTINCT])
         return {"format": FORMAT, "sheet": SHEET, "entities": entities, "labels": labels, "rows": rows, "notes": list(NOTES)}
 
 
-SPECIAL = (OTHER, EMPTY_LIST, NOT_SIMPLE, NOT_READABLE, MISSING, NO_CHANGE, NO_PREVIOUS, NO_CHANGES)
+SPECIAL = (OTHER, EMPTY_LIST, NOT_SIMPLE, NOT_READABLE, MISSING, NO_CHANGE, NO_PREVIOUS, NO_CHANGES, UNKNOWN_DISTINCT, UNKNOWN_FIELD)
 # what a line is, for programs reading a section ("special" and "stat" of a line); FORMAT 2 has them, and
 # "query_id", "per_case" and "fields" as a list
 FORMAT = 2
 SPECIALS = {OTHER: "other", EMPTY_LIST: "empty_list", NOT_SIMPLE: "not_simple", NOT_READABLE: "not_readable", MISSING: "missing",
-            NO_CHANGE: "no_change", NO_PREVIOUS: "no_previous", NO_CHANGES: "no_changes"}
+            NO_CHANGE: "no_change", NO_PREVIOUS: "no_previous", NO_CHANGES: "no_changes", UNKNOWN_DISTINCT: "unknown_distinct",
+            UNKNOWN_FIELD: "unknown_field"}
 STATS = dict(zip((AT_LEAST_ONE, SUM) + STATISTICS, ("at_least_one", "sum", "mean", "median", "q1", "q3", "min", "max")))
 NOT_SUPPRESSED = ("Keine Unterdrückung kleiner Zahlen: der Abschnitt hat keine Zeile je Diagnosecode. Nur für die Datenknoten "
                   "und den jeweiligen LE bestimmt.")
@@ -996,9 +1043,9 @@ NOTES = (
     "Basis des Anteils. Felder in Listen haben eine zweite Zeile je Fall (Fälle mit mindestens einem Eintrag mit dem Feld). "
     "Anzahlen je Einheit als Verteilung: Einheiten mit mindestens 1, Summe, Mittelwert, Median, Quartile, Minimum, Maximum; "
     "die Basis ist dort die Zahl der Einheiten.",
-    "Werte, die das Schema nicht kennt, stehen nach den Schemawerten, aber nur, wenn sie im Zeitraum in mindestens 3 "
-    f"Fällen vorkommen (höchstens 60 Zeichen); seltenere sind unter '{OTHER}' zusammengefasst, weil ein solcher Wert auch "
-    "eine falsch eingetragene Kennung sein kann. '(fehlt)': Einheit ohne das Feld.",
+    f"Genannt werden nur die Werte des Schemas; jeder andere Wert zählt unter '{OTHER}', die Zahl der verschiedenen solchen "
+    f"Werte steht in '{UNKNOWN_DISTINCT}', nie ihr Text: ein solcher Wert kann auch eine falsch eingetragene Kennung sein. "
+    f"'(fehlt)': Einheit ohne das Feld. Zeile 7: ein geändertes Feld mit einem Schlüssel außerhalb des Schemas zählt unter '{UNKNOWN_FIELD}'.",
     NOT_SUPPRESSED,
 )
 
@@ -1028,6 +1075,8 @@ def run(export, start=None, end=None, resolution=None):
         # the LE: the site of the export, else the submitterId, as in the matrix scripts; it belongs to the key: the
         # same patient and episode ids at two LEs are two episodes
         le = str(row.get("site") or meta.get("submitterId") or "?")
+        if le.casefold() == TOTAL.casefold():
+            raise ValueError(f"LE {le!r}: the name of the column of all LEs is reserved; rename the site of the export")
         key = json.dumps([le, row.get("useCase"), row.get("patient"), row.get("episodeOfCare")])
         return key, le, meta.get("type") == "test", content
 
@@ -1043,7 +1092,7 @@ def run(export, start=None, end=None, resolution=None):
         if test:
             continue
         rows = pending.setdefault(key, [])
-        rows.append((submitted_order(row.get("submittedAt")), le, content))
+        rows.append((submitted_order(row.get("submittedAt"), content), le, content))
         if len(rows) == expected[key]:
             del pending[key]
             done += 1
@@ -1058,9 +1107,84 @@ def run(export, start=None, end=None, resolution=None):
 # Output
 # ---------------------------------------------------------------------------------------------
 
+def delimiter_argument(text):
+    """--delimiter of the command lines: one character, checked before anything is written or deleted"""
+    if len(text) != 1 or text in ('"', "\r", "\n"):
+        raise argparse.ArgumentTypeError(f"a CSV delimiter is one character other than a quote or line break: {text!r}")
+    return text
+
+
 def text_cell(x):
     """A text of the export as CSV cell: not read as a formula by a spreadsheet"""
     return f"'{x}" if isinstance(x, str) and (x[:1] in ("\t", "\r", "\n") or x.lstrip()[:1] in ("=", "+", "-", "@")) else x
+
+
+# ---------------------------------------------------------------------------------------------
+# Publishing files (shared by the matrix scripts and monthly_matrices.py)
+# ---------------------------------------------------------------------------------------------
+
+STAGING = ".staging-"       # the private directory a run writes its files into before it publishes them
+CASE_MARKERS = ("_faelle_mit_auffaelligkeiten_", "_rueckfragen")     # file names with case identifiers
+
+
+def staging_dir(folder):
+    """An exclusive, private staging directory of this invocation next to its destinations"""
+    return tempfile.mkdtemp(prefix=STAGING, dir=folder or ".")
+
+
+def abandoned_case_files(folder):
+    """Files with case identifiers in hidden (staging) directories an interrupted run left in a folder"""
+    found = []
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder or ".") else ():
+        if name.startswith(".") and os.path.isdir(os.path.join(folder, name)):
+            for base, _, files in os.walk(os.path.join(folder, name)):
+                found += [os.path.join(base, f) for f in files if any(m in f.lower() for m in CASE_MARKERS)]
+    return found
+
+
+def refuse_case_files(output):
+    """Refuses an output stem with case files beside it (<output>_faelle_mit_auffaelligkeiten_*, the <output>_rueckfragen*
+    of versions before 12/2026; compared without case, as on macOS and Windows) or in a staging directory an interrupted
+    run left: the new outputs would sit next to identifiable files"""
+    folder, stem = os.path.split(output)
+    old = sorted(f for f in (os.listdir(folder or ".") if os.path.isdir(folder or ".") else ())
+                 if any(f.lower().startswith((stem + m).lower()) for m in CASE_MARKERS))
+    old += abandoned_case_files(folder or ".")
+    if old:
+        raise SystemExit(f"case files of an earlier run beside {output}: {', '.join(old[:3])}{', …' if len(old) > 3 else ''}; "
+                         "remove them or use another --output (monthly_matrices.py: --replace or another --output-dir)")
+
+
+def install(stage, moves, retire=()):
+    """
+    Publishes the files a run wrote into its staging directory: moves {new file: destination}, retire: earlier files to
+    remove. Every destination is checked first (a directory or an unwritable folder: refused, nothing changed); then
+    the earlier files are moved aside into the staging directory, the new ones into place; on an error the new ones are
+    removed and the earlier ones restored. The caller removes the staging directory afterwards.
+    """
+    for dest in moves.values():
+        folder = os.path.dirname(dest) or "."
+        if os.path.isdir(dest) or (os.path.lexists(dest) and not os.path.isfile(dest)):
+            raise SystemExit(f"{dest} exists and is no file: nothing written")
+        if not os.access(folder, os.W_OK):
+            raise SystemExit(f"{folder} is not writable: nothing written")
+    keep = os.path.join(stage, "earlier")
+    os.makedirs(keep, exist_ok=True)
+    aside, installed = [], []
+    try:
+        for n, path in enumerate(dict.fromkeys([d for d in moves.values() if os.path.lexists(d)] + list(retire))):
+            os.replace(path, os.path.join(keep, str(n)))
+            aside.append((path, os.path.join(keep, str(n))))
+        for new, dest in moves.items():
+            os.replace(new, dest)
+            installed.append(dest)
+    except BaseException:
+        for dest in installed:
+            if os.path.lexists(dest):
+                os.remove(dest)
+        for path, kept in reversed(aside):
+            os.replace(kept, path)
+        raise
 
 
 def write_csv(path, section, entities=None, delimiter=";", notes=()):
@@ -1107,7 +1231,7 @@ def output_paths(output, evaluation, per_le):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     parser.add_argument("export", help="result JSON of export-datenkranz")
     parser.add_argument("--from", dest="start", metavar="DATE", type=date.fromisoformat,
                         help="cases with their earliest initial submission (and submissions with submission:date) at or after DATE (ISO)")
@@ -1117,7 +1241,7 @@ def main(argv=None):
     parser.add_argument("--per-le", action="store_true",
                         help="also one CSV per LE (and quarter), <output>[_<quarter>]_<LE>.csv, with the columns of that LE and of all LEs")
     parser.add_argument("--output", default="datenqualitaet.csv", help="CSV file to write (default: %(default)s)")
-    parser.add_argument("--delimiter", default=";", help="CSV delimiter (default: %(default)s, for Excel with German locale)")
+    parser.add_argument("--delimiter", type=delimiter_argument, default=";", help="CSV delimiter (default: %(default)s, for Excel with German locale)")
     args = parser.parse_args(argv)
 
     try:

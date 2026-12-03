@@ -9,9 +9,9 @@ submission (Erstmeldung; --from/--until of the scripts set to the period, Q4/202
 the last one that of the latest initial submission (or the one before --until): no empty leading periods. The
 total matrix ("gesamt") covers exactly these periods, from the first day of the first one to the end of the last.
 
-RD: each file (the total and every period) is suppressed on its own, primary only: an LE's count of 1 to
---min-cell - 1 in the rows derived from the diagnosis codes is "<5", nothing else (decision of the data holders,
-27.11.2026). There is no complementary suppression: a suppressed count can follow from shown sums (Gesamt, the group
+RD: by default nothing is suppressed, every count is exact (--min-cell 0, decision of the data holders, 02.12.2026).
+With --min-cell N (N >= 2) each file (the total and every period) is suppressed on its own, primary only: an LE's
+count of 1 to N - 1 in the rows derived from the diagnosis codes is "<N", nothing else (27.11.2026). There is no complementary suppression: a suppressed count can follow from shown sums (Gesamt, the group
 totals, the total minus the other periods).
 Oncology: not suppressed (decision of the data holders), every value exact; the total matrix has the time
 series by the same periods.
@@ -28,7 +28,7 @@ The export is parsed once for RD and oncology and written as the respective scri
 total matrix as <period> = gesamt):
   <output-dir>/rd/rd_<period>.json, .csv, with --xlsx .xlsx
   <output-dir>/dnpm/dnpm_<period>.json, .csv, _zeitreihe.csv, with --xlsx .xlsx
-RD: small counts are suppressed only in the rows derived from the diagnosis codes (rd.CODE_SECTIONS: Orphacode, the
+RD with --min-cell N: small counts are suppressed only in the rows derived from the diagnosis codes (rd.CODE_SECTIONS: Orphacode, the
 disease groups, "Diagnose ohne Erkrankungsgruppe"), every other number exact, also Gesamt and the diagnosis status.
 By default no file contains a case key, TAN, episode or patient id: the plausibility checks are counts per LE
 (section "Plausibilitätsprüfungen (Anzahl Fälle)"), no case list is written. Sites clarify their individual cases in
@@ -50,6 +50,8 @@ Examples (all quarters of the export and their total; oncology per month July 20
 import argparse
 import json
 import os
+import re
+import shutil
 import sys
 from datetime import date
 
@@ -125,24 +127,29 @@ def dnpm_initial_dates(rows, cutoff=None):
     return [d for d in dates if d]
 
 
+def generated(name, kind):
+    """A file name this script writes for a kind, compared without case: <kind>_<period> (gesamt, YYYY-Qn, YYYY-MM)
+    with .json, .csv, .xlsx, for oncology _zeitreihe.csv, a case file, or the _rueckfragen*.csv of versions before 12/2026"""
+    suffix = r"\.json|\.csv|\.xlsx" + (r"|_zeitreihe\.csv" if kind == DNPM else "")
+    return re.fullmatch(rf"{kind}_(gesamt|\d{{4}}-Q[1-4]|\d{{4}}-(0[1-9]|1[0-2]))({suffix}|{rd.CASE_FILE}.+\.csv|_rueckfragen(_.+)?\.csv)",
+                        name, re.IGNORECASE) is not None
+
+
 def earlier_files(out_dir, kind, replace):
-    """The files of an earlier run in the output directory of a kind (rd, dnpm); refused unless --replace: an old
-    period's JSON would otherwise go into the xlsx with the new ones (fill_monthly.py takes every
-    <kind>_<period>.json), and case lists (_faelle_mit_auffaelligkeiten_*.csv, the _rueckfragen*.csv of versions before
-    12/2026) would stay beside them; --replace deletes every <kind>_* file, these included"""
-    old = sorted(f for f in os.listdir(out_dir) if f.startswith(f"{kind}_")) if os.path.isdir(out_dir) else []
+    """The files of an earlier run in the output directory of a kind (rd, dnpm), as this script names them (generated);
+    refused unless --replace: an old period's JSON would otherwise go into the xlsx with the new ones (fill_monthly.py
+    takes every <kind>_<period>.json), and case lists (_faelle_mit_auffaelligkeiten_*.csv, the _rueckfragen*.csv of
+    versions before 12/2026) would stay beside them; --replace removes these once the new run is published, and nothing
+    else. Case files in a staging directory an interrupted run left are refused always"""
+    abandoned = rd.dq.abandoned_case_files(out_dir) + rd.dq.abandoned_case_files(os.path.dirname(out_dir))
+    if abandoned:
+        raise SystemExit(f"case files in a staging directory an interrupted run left: {', '.join(abandoned[:3])}; remove them")
+    old = sorted(f for f in os.listdir(out_dir) if generated(f, kind) and os.path.isfile(os.path.join(out_dir, f))) \
+        if os.path.isdir(out_dir) else []
     if old and not replace:
         raise SystemExit(f"{out_dir} has files of an earlier run ({', '.join(old[:3])}{', …' if len(old) > 3 else ''}); "
-                         "use a new --output-dir or --replace (deletes them)")
+                         "use a new --output-dir or --replace (replaces them)")
     return old
-
-
-def prepare_dir(out_dir, kind, replace):
-    """The output directory of a kind, the files of an earlier run deleted (only with --replace, earlier_files)"""
-    old = earlier_files(out_dir, kind, replace)
-    os.makedirs(out_dir, exist_ok=True)
-    for f in old:
-        os.remove(os.path.join(out_dir, f))
 
 
 def periods_of(dates, args):
@@ -177,21 +184,34 @@ def rd_results(source, args):
             + [(label(start, args.period), r, i) for start, r, i in zip(periods_, parts, found[1:])])
 
 
-def write_rd(results, args):
-    """The RD files as rd_evaluation_matrix.main writes them; on an error the files of this run are removed"""
-    out_dir = os.path.join(args.output_dir, RD)
-    prepare_dir(out_dir, RD, args.replace)
-    written = []
+def publish(results, args):
+    """The files of every kind (rd, dnpm), as their scripts' main writes them, written into one private staging
+    directory and published together (dq.install: all destinations checked first, the earlier files, also those of
+    --replace, restored on an error): a failure of either kind leaves the earlier delivery as it was. Returns the paths"""
+    # checked before this run's own staging directory exists
+    retire = [os.path.join(args.output_dir, kind, f) for kind in results
+              for f in earlier_files(os.path.join(args.output_dir, kind), kind, args.replace)]
+    os.makedirs(args.output_dir, exist_ok=True)
+    stage = rd.dq.staging_dir(args.output_dir)
     try:
-        for name, result, issues in results:
-            output = os.path.join(out_dir, f"{RD}_{name}")
-            written += rd.write_outputs(output, result, args.delimiter, args.xlsx, issues)
-            print(f"RD   {name}: {output}.json ({cases(result)} Fälle)", file=sys.stderr)
-    except BaseException:
-        rd.remove_files(written)
-        raise
-    case_files_notice(written)
-    return len(results) - 1 if results else 0
+        moves = {}
+        for kind, found in results.items():
+            out_dir = os.path.join(args.output_dir, kind)
+            os.makedirs(os.path.join(stage, kind))
+            writer = rd.write_outputs if kind == RD else dnpm.write_outputs
+            files = [p for name, result, issues in found
+                     for p in writer(os.path.join(stage, kind, f"{kind}_{name}"), result, args.delimiter, args.xlsx, issues)]
+            os.makedirs(out_dir, exist_ok=True)
+            moves.update({p: os.path.join(out_dir, os.path.basename(p)) for p in files})
+        rd.dq.install(stage, moves, [f for f in retire if f not in moves.values()])
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    for kind, found in results.items():
+        for name, result, _ in found:
+            print(f"{'RD  ' if kind == RD else 'DNPM'} {name}: {os.path.join(args.output_dir, kind, f'{kind}_{name}')}.json "
+                  f"({cases(result)} Fälle)", file=sys.stderr)
+    case_files_notice(list(moves.values()))
+    return list(moves.values())
 
 
 def case_files_notice(written):
@@ -201,29 +221,22 @@ def case_files_notice(written):
         print(rd.CASE_FILE_NOTICE.format(", ".join(files)), file=sys.stderr)
 
 
-def run_dnpm(source, args):
-    """The oncology total matrix (time series by the periods) and the period matrices; the number of periods;
-    source: the oncology rows and failures"""
+def dnpm_results(source, args):
+    """The oncology total matrix (time series by the periods) and the period matrices: [(name, result, cases with
+    issues or None)] (empty without cases); source: the oncology rows and failures"""
     rows, failures = source
-    out_dir = os.path.join(args.output_dir, DNPM)
-    prepare_dir(out_dir, DNPM, args.replace)
     reference_date = args.reference_date or args.cutoff or date.today()
     periods_ = periods_of(dnpm_initial_dates(rows, args.cutoff), args)
     if not periods_:
-        return 0
+        return []
     resolution = dnpm.MONTH if args.period == MONTH else dnpm.QUARTER
     ranges = [(start, next_period(start, args.period)) for start in periods_]
-    written = []
+    results = []
     for name, (start, end) in [(TOTAL_LABEL, (ranges[0][0], ranges[-1][1]))] + [(label(s, args.period), (s, e)) for s, e in ranges]:
-        output = os.path.join(out_dir, f"{DNPM}_{name}")
         issues = [] if args.export_case_ids_with_issues else None
-        result = dnpm.run(rows, failures, start, end, reference_date, args.min_medical_days, resolution, args.cutoff,
-                          issues)
-        # as dnpm_evaluation_matrix.main writes it
-        written += dnpm.write_outputs(output, result, args.delimiter, args.xlsx, issues)
-        print(f"DNPM {name}: {output}.json ({cases(result)} Fälle)", file=sys.stderr)
-    case_files_notice(written)
-    return len(periods_)
+        results.append((name, dnpm.run(rows, failures, start, end, reference_date, args.min_medical_days, resolution,
+                                       args.cutoff, issues), issues))
+    return results
 
 
 def cases(result):
@@ -232,7 +245,7 @@ def cases(result):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     parser.add_argument("input", help="result JSON of export-datenkranz (or a JSON list of submissions)")
     parser.add_argument("--period", choices=(QUARTER, MONTH), default=QUARTER,
                         help="one matrix per calendar quarter or month of the initial submission (default: %(default)s); "
@@ -250,8 +263,9 @@ def main(argv=None):
                              "date of the export (default: RD today, oncology --cutoff, else today)")
     parser.add_argument("--cutoff", type=date.fromisoformat,
                         help="oncology: data as of this date, later submissions are ignored")
-    parser.add_argument("--min-cell", type=int, default=5,
-                        help="RD: counts below are suppressed, 1 disables (default: %(default)s; oncology: not suppressed)")
+    parser.add_argument("--min-cell", type=int, default=0,
+                        help="RD: suppress an LE's counts of 1 to N - 1 in the rows derived from the diagnosis codes, from N = 2 on; "
+                             "default 0: nothing suppressed, every count exact (decision of the data holders, 02.12.2026); oncology: never suppressed")
     parser.add_argument("--suppress-scope", type=rd.scope_argument, choices=rd.SUPPRESS_SCOPES, default=rd.SUPPRESS_CODES,
                         help="RD: small counts are suppressed only in the rows derived from the diagnosis codes (the only "
                              "scope; default: %(default)s)")
@@ -260,7 +274,7 @@ def main(argv=None):
     parser.add_argument("--follow-up-months", type=int, default=rd.FU_MONTHS,
                         help="RD: follow-up interval after GFK2 (oncology: the intervals of the follow-up SOP) "
                              "(default: %(default)s)")
-    parser.add_argument("--delimiter", default=";", help="CSV delimiter (default: %(default)s)")
+    parser.add_argument("--delimiter", type=rd.dq.delimiter_argument, default=";", help="CSV delimiter (default: %(default)s)")
     parser.add_argument("--xlsx", action="store_true",
                         help="also one workbook per result (<kind>_<period>.xlsx: matrix as counts, bases and shares, data "
                              "quality, notes), without a template")
@@ -269,8 +283,8 @@ def main(argv=None):
     parser.add_argument("--rueckfragen-per-le", action="store_true", help=argparse.SUPPRESS)    # earlier option, ignored
     parser.add_argument("--output-dir", default="monthly", help="default: %(default)s")
     parser.add_argument("--replace", action="store_true",
-                        help="delete the rd_*/dnpm_* files of an earlier run in --output-dir first, case files included "
-                             "(else refused)")
+                        help="replace the files of an earlier run in --output-dir (rd_<period>*/dnpm_<period>* as this script "
+                             "names them, case files included; nothing else) once the new run is written (else refused)")
     args = parser.parse_args(argv)
     if args.rueckfragen_per_le:
         print(rd.IGNORED_RUECKFRAGEN, file=sys.stderr)
@@ -281,21 +295,22 @@ def main(argv=None):
     if args.period == MONTH and args.matrix in (RD, "both"):
         parser.error("--period month: the RD (SE) matrices only per quarter; monthly matrices with --matrix dnpm")
 
-    written = []
-    if args.matrix in (RD, "both"):
-        earlier_files(os.path.join(args.output_dir, RD), RD, args.replace)     # refused before the long evaluation
-        if args.matrix == "both":
-            earlier_files(os.path.join(args.output_dir, DNPM), DNPM, args.replace)
+    kinds = [k for k in (RD, DNPM) if args.matrix in (k, "both")]
+    for kind in kinds:
+        earlier_files(os.path.join(args.output_dir, kind), kind, args.replace)     # refused before the long evaluation
     rd_source, dnpm_source = read_input(args.input)        # parsed once for both
-    if args.matrix in (RD, "both"):
+    # every result is computed before anything is written: an error leaves the earlier files as they were
+    results = {}
+    if RD in kinds:
         if not args.orphanet:
             print("RD: without --orphanet the disease groups aren't evaluated", file=sys.stderr)
         rd_args = argparse.Namespace(**vars(args))
         rd_args.reference_date = args.reference_date or date.today()
-        results = rd_results(rd_source, rd_args)
-        written.append(f"RD {write_rd(results, rd_args)}")
-    if args.matrix in (DNPM, "both"):
-        written.append(f"oncology {run_dnpm(dnpm_source, args)}")
+        results[RD] = rd_results(rd_source, rd_args)
+    if DNPM in kinds:
+        results[DNPM] = dnpm_results(dnpm_source, args)
+    publish(results, args)
+    written = [f"{'RD' if kind == RD else 'oncology'} {max(len(results[kind]) - 1, 0)}" for kind in kinds]
     unit = "quarters" if args.period == QUARTER else "months"
     print(f"Written: {', '.join(written)} {unit} and their total ({TOTAL_LABEL}) into {args.output_dir}"
           + ("" if args.xlsx else "; workbooks with --xlsx"), file=sys.stderr)

@@ -139,7 +139,7 @@ def write_result(path, result):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     parser.add_argument("result", help="result JSON of rd_evaluation_matrix.py or dnpm_evaluation_matrix.py")
     parser.add_argument("--output", help="default: the result with the extension .xlsx")
     args = parser.parse_args(argv)

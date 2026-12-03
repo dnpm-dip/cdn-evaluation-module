@@ -121,17 +121,21 @@ in their own systems, not from these outputs. `--rueckfragen-per-le` of earlier 
 `dnpm_evaluation_matrix.py`, `monthly_matrices.py` for the total and every period). It writes the cases with issues
 of each LE into a file of that LE alone, `<output>_faelle_mit_auffaelligkeiten_<LE>.csv` (Prüfung, the category of
 `Plausibilitätsprüfungen (Anzahl Fälle)`; LE; Fall, the case key; Einreichung (tanC); Detail), and no file of all LEs;
-two LEs whose names give the same file name are refused. The files contain case identifiers: each is for the LE
+two LEs whose names give the same file name are refused, and a case whose LE is unknown (neither site nor submitterId)
+goes to no file. A run refuses an output stem with case files of an earlier run beside it (also the
+`_rueckfragen*` of earlier versions): remove them or choose another `--output`. Texts of the export in the CSVs (LE,
+case key, TAN, detail) are written so that a spreadsheet doesn't read them as formulas. The files contain case identifiers: each is for the LE
 concerned only and must not be passed on to anyone else (the scripts say so on stderr). The JSON, CSV, `_zeitreihe.csv`
 and xlsx are the same with and without the option, and the dashboard refuses such a file.
 For a total matrix together with matrices per quarter, use `monthly_matrices.py` (below), not separate runs. `--orphanet` is the Orphadata linearisation
 (https://www.orphadata.com/data/xml/en_product7.xml), needed for the disease groups.
 Tests: `python3 -m unittest discover -s scripts/rd_evaluation_matrix`.
 
-Small-cell suppression (`--min-cell`, default 5, 1 disables). By decision of the data holders (26. and 27.11.2026)
-only the diagnosis codes are suppressed, and only primarily: in the rows that tell *which* disease a case has, the
+Small-cell suppression (`--min-cell N`, default 0): **by default nothing is suppressed**, every count is exact
+(decision of the data holders, 02.12.2026; `"min_cell": 0` and `"suppressed": {"cells": 0, "complementary": 0}` in the
+JSON). Only with `--min-cell N`, N ≥ 2, the diagnosis codes are suppressed, and only primarily (26. and 27.11.2026): in the rows that tell *which* disease a case has, the
 rows derived from its diagnosis codes (Orphacode, and the ICD-10 codes of the neuromuscular group; `CODE_SECTIONS`,
-`CODE_ITEMS` in `rd_evaluation_matrix.py`), an LE's count of 1 to `--min-cell − 1` is shown as `<5`:
+`CODE_ITEMS` in `rd_evaluation_matrix.py`), an LE's count of 1 to N − 1 is shown as `<N`:
 - `Orphacode` (without Orphacode, `noMatchingCodeExists`),
 - `Erkrankungsgruppen gesamt`, `Erkrankungsgruppen Adult (ab 18)`, `Erkrankungsgruppen Pädiatrisch (unter 18)`,
   each group with its status rows (group × status),
@@ -145,8 +149,19 @@ status rows, the total matrix minus the other quarters); every `<5` is a count o
 (`"suppressed": {"cells": n, "complementary": 0}` in the JSON). The tables are for the data nodes and the LE
 concerned, not for publication. `--suppress-scope` has `codes` only; the former `diagnoses` and `all` are refused
 with a hint, and results written with them are still read by `fill_template.py` and the dashboard. The submissions
-of an episode are ordered by `submittedAt` parsed as a time (time zones to UTC), as in the oncology matrix; the
-latest one gives the case's state.
+of an episode are ordered by `submittedAt` parsed as a time (time zones to UTC), as in the oncology matrix, a
+submission without a readable `submittedAt` by its `metaData.submission.date`; the latest one gives the case's state.
+As in the oncology matrix, a submission the export couldn't convert counts in the period of its `submittedAt` (stale
+only if it came after the latest converted submission of its case, whatever the period of the case, and both have a
+readable time), an episode without initial submission in that of its first submission; an undated one only in a run
+without `--from`/`--until` (also in the time series). A `libraryType` the schema doesn't have is tallied as
+`anderer Wert (nicht im Schema)` and not sequenced; a submission without `metaData.submission.type` makes its case
+unreadable. A birth date after GFK1 (or more than 130 years before) is the plausibility check `Alter unplausibel`;
+such a case is in the age row `unbekannt (Alter unplausibel)` and in no age group (oncology: `nicht angegeben`).
+Every research provision of a broad consent counts: an expired permit doesn't take back its renewal, and an explicit
+denial in effect at the date beats a permit. Follow-up and death dates given as a month count as its 15th, as on the
+timeline. The LE names `Gesamt`/`gesamt` are refused, and so is an export with a table name
+twice.
 
 Follow-up (sections `Follow-up (Fälle mit GFK2)`, `Dauer GFK2 bis erstes Follow-up`,
 `Follow-up: Pflichtfelder (Follow-up-Einträge aller Einreichungen)`, not code rows, so exact), the same
@@ -237,7 +252,11 @@ to 36). Values and paths are those of the BfArM schema, not the spellings of the
 - **Unit**: cases, not submissions. An episode with an initial submission is one case, counted once in its last
   state whatever corrections, additions and follow-ups it has: the latest submission, `molecular` and `plan` of the
   latest submission that has them, the follow-up entries of all submissions, each once (as the two matrix scripts
-  build their cases). The research consents (rows 11 to 14) are evaluated in the state of the initial submission.
+  build their cases). A later submission without `molecular` or `plan`, also a correction, leaves them unchanged
+  (decision of the data holders, 02.12.2026; the RD matrix too takes the variants of the latest submission with
+  `molecular`). A follow-up event is its `followUpDate` within the episode: a later submission's version of it (a
+  correction) replaces the earlier one and counts once; follow-ups of different dates stay separate (02.12.2026, the
+  same in the RD and oncology matrices). The research consents (rows 11 to 14) are evaluated in the state of the initial submission.
   Only rows 6 (submission types) and 7 (fields changed by corrections and additions) count submissions.
 - **Period**: `--from`/`--until` select the cases by the date of their earliest initial submission, the submissions of
   rows 6 and 7 by their own date. `--per-quarter` also writes one file per calendar quarter with data
@@ -245,10 +264,12 @@ to 36). Values and paths are those of the BfArM schema, not the spellings of the
 - **Level and base**: every line names what it counts (column `Ebene`: Fall, Variante, Empfehlung,
   Follow-up-Eintrag, ...) and its base (column `Bezug`, e.g. "RD-Fälle mit Erstmeldung im Zeitraum", "Varianten",
   "Therapieempfehlungen", "Follow-up-Einträge"), and has per column group (Gesamt, each LE) the count, the base and
-  the share. Enum fields list all values of the schema, then values not in the schema, then `(fehlt)`. A value not
-  in the schema is listed only if it occurs in at least three cases of the period (at most 60 characters, never an
-  object); rarer ones are counted together as `(andere Werte, jeweils weniger als 3-mal)`, since such a value can be
-  anything, also an identifier put into the wrong field, and the lines go to every LE. Fill rates count the field
+  the share. Enum fields list the values of the schema and `(fehlt)`. Every value not in the schema is counted in
+  the line `(Wert nicht im Schema)`, whatever its frequency, and the line `(Anzahl verschiedener Werte nicht im Schema)`
+  gives how many distinct ones there are, never their texts (decision of the data holders, 02.12.2026): such a value
+  can be anything, also an identifier put into the wrong field, and the lines go to every LE. In row 7 (changed
+  fields, comparing the effective states before and after a submission, so an omitted `molecular` or `plan` is no
+  change) a field whose path has a key outside the schema is counted as `(Feld nicht im Schema)`. Fill rates count the field
   the line names (a variant has `genes[].code` if one of its genes has a code). Fill rates
   of fields within a list (the variant fields, ...) come at both levels: elements with the field, and cases with at
   least one such element. Complex biomarkers are per case. Counts per unit (variants per case in total and by
@@ -260,8 +281,8 @@ to 36). Values and paths are those of the BfArM schema, not the spellings of the
 - **No suppression**: only rows by diagnosis code are suppressed in this project, and these queries have no row per
   diagnosis code. Two lines of row 23 depend on which codes a case has (`noMatchingCodeExists` of the cases without
   Orpha code, and of those with fewer than three code systems). The script writes them as they are;
-  `rd_evaluation_matrix.py` suppresses them in its result like its own Orphacode rows (an LE's count or base of 1 to
-  `--min-cell` − 1 as `<5`, primary only). The files are for the data nodes and the LE concerned, not for publication.
+  `rd_evaluation_matrix.py` suppresses them in its result like its own Orphacode rows when run with `--min-cell N`
+  (an LE's count or base of 1 to N − 1 as `<N`, primary only; by default not). The files are for the data nodes and the LE concerned, not for publication.
 - What the Datenkranz can't answer stays as a line "nicht verfügbar" with the reason (consistency of the main
   diagnosis with the follow-up, correctness of the topography code against the ICD-O-3 catalogue).
 ```
@@ -277,7 +298,7 @@ oncology: by the earliest one, a submission without `metaData.submission.date` b
 section counts every episode with a dated initial submission, also a case the matrix counts as not evaluable in its
 plausibility checks, so its case count can be higher than that of the matrix; its notes say this, and for RD also that
 variants and recommendations are those of the last state described above, while the matrix reads the variants of the
-latest submission and the recommendations of all submissions. The columns are the LEs of the matrix: submissions
+latest submission with `molecular` and the recommendations of all submissions. The columns are the LEs of the matrix: submissions
 (rows 6 and 7) of an LE without a case or plausibility check in the period are in Gesamt only. It is exact, except the two
 lines of row 23 named above in the RD result.
 A line of the section says what it is for programs, so that none has to read the German labels (`"format": 2` of
@@ -298,16 +319,24 @@ library only, on PROD). It parses the export once for RD and oncology and writes
 periods as `<period>` = `gesamt`. The first period is that of the earliest initial submission in the export, so
 there are no empty leading periods; `--from`/`--until` (`YYYY-MM` or `YYYY-Qn`) narrow the range.
 - RD (SE): **only per quarter**, `--period month` is refused for `--matrix rd` and `both` (monthly RD cells are
-  small). Each file, the total and every quarter, is suppressed on its own, primary only (see above): a quarter's
-  suppressed count can follow from the total and the other quarters. `--min-cell` and `--follow-up-months` apply to
+  small). Exact by default; with `--min-cell N` each file, the total and every quarter, is suppressed on its own,
+  primary only (see above): a quarter's suppressed count can follow from the total and the other quarters. `--min-cell` and `--follow-up-months` apply to
   the RD matrices.
 - Oncology: **not suppressed** (decision of the data holders, see `scripts/dnpm_evaluation_matrix/README.md`); the
   total matrix carries the time series by the same periods.
 
 `--reference-date` is the same for all periods. By default no file contains case keys or TANs; with
 `--export-case-ids-with-issues` the case files per LE are written for every period (see above). An `--output-dir`
-with files of an earlier run is refused (`--replace` deletes the old `rd_*`/`dnpm_*` files first, also the case lists
-`*_faelle_mit_auffaelligkeiten_*.csv` and the `*_rueckfragen*.csv` of versions before 12/2026): an old period's JSON would otherwise end up next to the new ones.
+with files of an earlier run is refused (`--replace` replaces them: the files this script names `rd_<period>…`/
+`dnpm_<period>…`, also the case lists `*_faelle_mit_auffaelligkeiten_*.csv` and the `*_rueckfragen*.csv` of versions
+before 12/2026, exactly as named, without case, and nothing else): an old period's JSON would otherwise end up next to
+the new ones. Every result of both use cases is computed and written into one private staging directory of the run
+(`.staging-…`) before anything is published; then every destination is checked (a directory or an unwritable folder
+refuses the run), the earlier files are moved aside into the staging directory and the new ones into place, and on an
+error the earlier ones are restored: a failing run leaves the earlier delivery as it was, and cleans up only its own
+staging directory. Case files in a staging directory an interrupted run left are refused. Options such as
+`--delimiter` are checked before anything is read, deleted or written. `rd_evaluation_matrix.py` and
+`dnpm_evaluation_matrix.py` publish their files the same way, and find case files beside the output stem without case.
 Every result has the data-quality queries of its use case and period under `data_quality`. With `--xlsx` each result
 is also written as workbook (`rd_<period>.xlsx`, `dnpm_<period>.xlsx`, also `gesamt`; sheets as above), in the same run and without a template:
 ```

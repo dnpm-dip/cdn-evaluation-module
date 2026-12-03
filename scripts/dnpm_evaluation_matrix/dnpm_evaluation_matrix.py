@@ -54,8 +54,10 @@ import argparse
 import codecs
 import csv
 import json
+import math
 import os
 import re
+import shutil
 import statistics
 import sys
 import time
@@ -489,7 +491,8 @@ class InputFile:
 
     def _export_rows(self, stream):
         def key(r):
-            return json.dumps([r.get("site"), r.get("patient"), r.get("episodeOfCare")])
+            # the resolved LE belongs to the key, also without site: the same ids at two LEs are two episodes
+            return json.dumps([le_of(r.get("site"), r.get("content")), r.get("patient"), r.get("episodeOfCare")])
 
         failures, tables = [], None
         for name in stream.object():
@@ -502,6 +505,8 @@ class InputFile:
                 for field in stream.object():
                     if field == "name":
                         table = stream.value()
+                        if table in tables:     # which of them would count?
+                            raise ValueError(f"{self.path}: table {table} more than once, not a result of export-datenkranz")
                         tables.add(table)
                     elif field == "columns":
                         exported = REASON in (stream.value() or [])
@@ -530,8 +535,7 @@ class InputFile:
         def key(e):
             # the LE belongs to the key: the same local case id at two LEs are two cases; sort_keys makes an
             # object key independent of the order of its fields
-            le = e.get("site") or dig(e.get("content"), "metaData", "submission", "submitterId")
-            return json.dumps([le, e.get("case")], sort_keys=True)
+            return json.dumps([le_of(e.get("site"), e.get("content")), e.get("case")], sort_keys=True)
 
         exported = False
         for _ in stream.array():
@@ -550,12 +554,16 @@ def submissions_from(data, path="input"):
     and failures as InputFile reads them
     """
     def export_key(r):
-        return json.dumps([r.get("site"), r.get("patient"), r.get("episodeOfCare")])
+        return json.dumps([le_of(r.get("site"), r.get("content")), r.get("patient"), r.get("episodeOfCare")])
 
     if isinstance(data, dict) and "tables" in data:
         tables = [t for t in data["tables"] if isinstance(t, dict)] if isinstance(data["tables"], list) else []
-        if "datenkranz" not in [t.get("name") for t in tables]:
+        names = [t.get("name") for t in tables]
+        if "datenkranz" not in names:
             raise ValueError(f"{path}: no table 'datenkranz', not a result of export-datenkranz")
+        twice = sorted({str(n) for n in names if names.count(n) > 1})
+        if twice:
+            raise ValueError(f"{path}: table(s) {', '.join(twice)} more than once, not a result of export-datenkranz")
         rows, failures = [], []
         for t in tables:
             exported = REASON in (t.get("columns") or []) if "columns" in t else None
@@ -570,8 +578,7 @@ def submissions_from(data, path="input"):
         return rows, failures
     if isinstance(data, list):
         def key(e):
-            le = e.get("site") or dig(e.get("content"), "metaData", "submission", "submitterId")
-            return json.dumps([le, e.get("case")], sort_keys=True)
+            return json.dumps([le_of(e.get("site"), e.get("content")), e.get("case")], sort_keys=True)
 
         entries = [e for e in data if isinstance(e, dict)]
         exported = any(REASON in e for e in entries)
@@ -687,22 +694,33 @@ class Case:
         return initial_submission(self)
 
 
+UNKNOWN_LE = "?"    # neither site nor submitterId: such cases go to no LE's case file
+
+
+def le_of(site, content):
+    """The LE of a submission: the site of the export, else the submitterId, else UNKNOWN_LE"""
+    le = str(site or dig(content, "metaData", "submission", "submitterId") or UNKNOWN_LE)
+    if le.casefold() == TOTAL.casefold():
+        raise ValueError(f"LE {le!r}: the name of the column of all LEs is reserved; rename the site of the export")
+    return le
+
+
 def leistungserbringer(row):
     """The LE of a submission: the site of the export, else the submitterId"""
-    if row.site:
-        return str(row.site)
-    return str(dig(row.content, "metaData", "submission", "submitterId") or "?")
+    return le_of(row.site, row.content)
 
 
 def submitted_order(row):
-    """The sort key of a submission by submittedAt, parsed (time zones to UTC), else as text after the parsed ones"""
+    """The sort key of a submission by submittedAt, parsed (time zones to UTC); without a readable submittedAt by
+    metaData.submission.date (its start), and only without that too as text after the dated ones"""
     try:
         t = datetime.fromisoformat(str(row.submitted_at).replace("Z", "+00:00"))
         if t.tzinfo is not None:
             t = t.astimezone(timezone.utc).replace(tzinfo=None)
         return (0, t, "")
     except ValueError:
-        return (1, datetime.min, str(row.submitted_at))
+        d = parse_date(dig(getattr(row, "content", None), "metaData", "submission", "date"))
+        return (0, datetime(d.year, d.month, d.day), "") if d else (1, datetime.min, str(row.submitted_at))
 
 
 def initial_submission(case):
@@ -759,7 +777,7 @@ def birth_date(birth_month):
 
 
 def age_group(years):
-    if years < 0:
+    if years < 0 or years > 130:        # implausible (P_AGE): in no age group
         return MISSING
     if years <= 17:
         return PAEDIATRIC
@@ -787,32 +805,38 @@ def permits_research_use(research_consents, reference_date):
                    for cc in items(provision.get("code")) for c in items(dig(cc, "coding")))
 
     def find(consent, code):
+        """Every provision of a consent with the code: the top one and the nested ones"""
         top = consent.get("provision") if isinstance(consent.get("provision"), dict) else {}
-        if has_code(top, code):
-            return top
-        return next((p for p in items(top.get("provision")) if isinstance(p, dict) and has_code(p, code)), None)
+        return [p for p in [top] + items(top.get("provision")) if isinstance(p, dict) and has_code(p, code)]
+
+    def in_effect(provision):
+        """A provision whose period covers the date (a missing or unreadable bound is open)"""
+        start, end = parse_date(dig(provision, "period", "start")), parse_date(dig(provision, "period", "end"))
+        return (start is None or start <= reference_date) and (end is None or end >= reference_date)
 
     def permitted(provision):
-        start, end = parse_date(dig(provision, "period", "start")), parse_date(dig(provision, "period", "end"))
-        return (provision.get("type") == "permit" and start is not None
-                and minus_years(reference_date, 5) < start <= reference_date and (end is None or end >= reference_date))
+        start, given_end = parse_date(dig(provision, "period", "start")), dig(provision, "period", "end")
+        end = parse_date(given_end)
+        # an end that can't be read is no open end: the permit is not valid
+        return (provision.get("type") == "permit" and start is not None and minus_years(reference_date, 5) < start <= reference_date
+                and (end >= reference_date if end else given_end in (None, "")))
 
-    decisions = {}
+    decisions, denied = {}, set()
     for rc in items(research_consents):
         consent = dig(rc, "scope")
         if not isinstance(consent, dict):
             continue
         for code in RESEARCH_PROVISIONS:
-            if decisions.get(code) is False:  # a denial wins
-                continue
-            provision = find(consent, code)
-            if provision is None:
+            provisions = find(consent, code)
+            if not provisions:
                 decisions.pop(code, None)
-            elif provision.get("type") == "permit" and (parse_date(dig(provision, "period", "start")) or date.min) > reference_date:
-                continue    # a permit that starts after the date is not in effect yet: it neither permits nor denies
-            else:
-                decisions[code] = permitted(provision)
-    return any(decisions.values())
+            for provision in provisions:        # every one: an expired permit and its renewal, a permit and a denial
+                if provision.get("type") == "permit":
+                    # a permit outside its validity (expired, not yet started) neither permits nor takes back another one
+                    decisions[code] = decisions.get(code, False) or permitted(provision)
+                elif in_effect(provision):
+                    denied.add(code)            # an explicit denial in effect at the date beats a permit
+    return any(valid for code, valid in decisions.items() if code not in denied)
 
 
 def mv_sequencing_scope(mv_consent):
@@ -992,11 +1016,19 @@ def evaluate_case(case, reference_date, min_medical_days):
     molecular = next((s["molecular"] for s in reversed(case.submissions) if isinstance(s.get("molecular"), dict)), None)
 
     # follow-ups of all submissions (a node may send only the latest one), the latest by followUpDate
-    follow_ups = [(parse_date(f.get("followUpDate")), i, f) for i, s in enumerate(case.submissions)
-                  for f in items(dig(s, "followUp", "followUpOds")) if isinstance(f, dict)]
+    # each follow-up event once: an event is its followUpDate within the episode, a later submission's version (a
+    # correction) replaces an earlier one (decision of the data holders, 02.12.2026); without followUpDate the entry itself
+    events = {}
+    for i, s in enumerate(case.submissions):
+        for f in items(dig(s, "followUp", "followUpOds")):
+            if isinstance(f, dict):
+                given = f.get("followUpDate")
+                events[("date", given) if isinstance(given, str) and given else ("entry", json.dumps(f, sort_keys=True))] = (
+                    parse_date(given), i, f)
+    follow_ups = list(events.values())
     follow_up = max(follow_ups, key=lambda x: (x[0] or date.min, x[1]), default=(None, None, None))[2]
-    # each follow-up once (a submission may repeat the earlier ones), and the dates of a contact
-    fu_entries = list({json.dumps(f, sort_keys=True): f for _, _, f in follow_ups}.values())
+    # the dates of a contact
+    fu_entries = [f for _, _, f in follow_ups]
     # the dates of the follow-ups and contacts, a month (YYYY-MM) as its 15th as on the timeline, sorted; the same
     # for the state (current, lost) and the days to the first follow-up
     fu_dates = sorted({d for d in (milestone_date(f.get("followUpDate")) for _, _, f in follow_ups) if d})
@@ -1071,7 +1103,9 @@ def evaluate_case(case, reference_date, min_medical_days):
             problems.append((P_JUSTIFICATION, f"reasonResearchConsentMissing (DIP): {dip_reason}"))
 
     complex_biomarkers = [b for b in items(dig(molecular, "complexBiomarkers")) if isinstance(b, dict)]
-    tmbs = [b["tmb"] for b in complex_biomarkers if isinstance(b.get("tmb"), (int, float)) and not isinstance(b.get("tmb"), bool)]
+    # a TMB that isn't a finite number (1e999 is read as infinity) is no TMB: unreadable like a text
+    tmbs = [b["tmb"] for b in complex_biomarkers
+            if isinstance(b.get("tmb"), (int, float)) and not isinstance(b.get("tmb"), bool) and math.isfinite(b["tmb"])]
     hrd = [b.get("hrdHigh") for b in complex_biomarkers if isinstance(b.get("hrdHigh"), bool)]
     small = [v for v in items(dig(molecular, "smallVariants")) if isinstance(v, dict)]
     cnvs = [v for v in items(dig(molecular, "copyNumberVariants")) if isinstance(v, dict)]
@@ -1177,7 +1211,7 @@ def submission_fact(row, resolution):
         type=kind if kind in SUBMISSION_TYPES else OTHER,
         death=any(f.get("deathDate") for f in fu), last_contact=any(f.get("lastContactDate") for f in fu),
         therapy_start=any(isinstance(t, dict) and t.get("therapyStartDate") for f in fu for t in items(f.get("therapies"))),
-        library=library if library in dict(LIBRARIES) else (MISSING if library is None else OTHER),
+        library=library if isinstance(library, str) and library in dict(LIBRARIES) else (MISSING if library is None else OTHER),
         recommendation=bool(items(dig(content, "plan", "recommendedSystemicTherapies"))),
         consent=state,
     )
@@ -1659,7 +1693,8 @@ def run_passes(read_rows, read_failures, start, end, reference_date, min_medical
         return not (cutoff and submission_date(row) and submission_date(row) > cutoff)
 
     def in_range(d):
-        return d is None or not ((start and d < start) or (end and d >= end))
+        """In [start, end); an undated item belongs to a run without --from/--until only (not to every period)"""
+        return not (start or end) if d is None else not ((start and d < start) or (end and d >= end))
 
     # the queries of data_quality_mvh.py (metadata and oncology), fed with the same submissions and episodes
     quality = dq.Evaluation(start, end, diseases=dq.ONCO)
@@ -1680,7 +1715,7 @@ def run_passes(read_rows, read_failures, start, end, reference_date, min_medical
         elif kind == TEST_ROW:
             tests += 1
             fact = submission_fact(row, resolution)
-            if fact.date is None or in_range(fact.date):
+            if in_range(fact.date):
                 test_facts.append(fact)
         elif kind == CASE_ROW:
             if row.case not in expected:
@@ -1697,6 +1732,7 @@ def run_passes(read_rows, read_failures, start, end, reference_date, min_medical
                          "period": period_of(d, resolution) if d else None})
 
     no_gfk1 = []    # (LE, period) of the cases unreadable for want of GFK1
+    last_submitted = {}     # case key: submitted_order of its latest submission, for every case with an initial
 
     def finish(key, rows):
         """
@@ -1707,6 +1743,8 @@ def run_passes(read_rows, read_failures, start, end, reference_date, min_medical
         case = Case(key, leistungserbringer(rows[0]), rows)
         quality.episode(case.le, case.submissions, [submission_date(r) for r in rows])     # dated as in the matrix
         with_initial = any(submission_type(s) == "initial" for s in case.submissions)
+        if with_initial:        # the latest converted submission of every case, whatever its period (stale failures)
+            last_submitted[key] = submitted_order(rows[-1])
         problems, e = [], None
         if with_initial:
             initial_date = submission_date(case.initial)     # the earliest initial (initial_submission)
@@ -1731,7 +1769,7 @@ def run_passes(read_rows, read_failures, start, end, reference_date, min_medical
             if in_range(d):
                 problem(problems, case.le, P_WITHOUT_INITIAL, case.key, dig(case.latest, "metaData", "tanC"),
                         "nur Folgemeldungen/Nachmeldungen/Korrekturen, keine Erstmeldung", d)
-        facts = [x for x in (submission_fact(r, resolution) for r in case.rows) if x.date is None or in_range(x.date)]
+        facts = [x for x in (submission_fact(r, resolution) for r in case.rows) if in_range(x.date)]
         return (0 if with_initial else 1, order[key], e, problems, facts)
 
     # pass 2: the cases, each evaluated and dropped once complete
@@ -1761,14 +1799,14 @@ def run_passes(read_rows, read_failures, start, end, reference_date, min_medical
         d = parse_date(row.submitted_at)
         if in_range(d):
             problem(problems, leistungserbringer(row), P_UNREADABLE, row.case, None, "Einreichung ohne lesbare metaData.submission", d)
-    last_submitted = {e.key: e.last_submitted for e in evaluated}
     stale = Counter()
     for f in failures:
         d = parse_date(f.submitted_at)
         if not in_range(d):
             continue
         # stale: the case is evaluated with an older state, the failed submission came after its latest converted one
-        later = f.case in last_submitted and submitted_order(f) > last_submitted[f.case]
+        later = (f.case in last_submitted and submitted_order(f)[0] == 0 == last_submitted[f.case][0]
+                 and submitted_order(f) > last_submitted[f.case])
         if later:
             stale[(str(f.site or "?"), period_of(d, resolution) if d else None)] += 1
         problem(problems, str(f.site or "?"), P_NOT_CONVERTED, f.case, f.tan,
@@ -1913,7 +1951,7 @@ def write_csv(path, result, delimiter=";"):
         for entity in result["entities"]:
             for r in result["rows"]:
                 v = r["values"][entity]
-                writer.writerow([result["labels"][entity], r["section"], r["item"], r["unit"], fmt(v["value"], delimiter),
+                writer.writerow([dq.text_cell(result["labels"][entity]), r["section"], r["item"], r["unit"], fmt(v["value"], delimiter),
                                  r["base_label"] or "", fmt(v["base"], delimiter), fmt(v["percent"], delimiter)])
 
 
@@ -1927,7 +1965,7 @@ def write_series_csv(path, result, delimiter=";"):
             for period in series["periods"]:
                 for r in series["rows"]:
                     v = r["values"][entity][period]
-                    writer.writerow([result["labels"][entity], period, r["section"], r["item"], r["unit"],
+                    writer.writerow([dq.text_cell(result["labels"][entity]), period, r["section"], r["item"], r["unit"],
                                      fmt(v["value"], delimiter), r["base_label"] or "", fmt(v["base"], delimiter),
                                      fmt(v["percent"], delimiter)])
 
@@ -1941,7 +1979,7 @@ def case_file_paths(output, les):
     """{LE: <output>_faelle_mit_auffaelligkeiten_<LE>.csv}, the LE with characters other than letters, digits, . _ -
     as _; refuses two LEs with the same file (also differing only in case, as on macOS and Windows): one would get the
     other's cases"""
-    paths = {le: f"{output}{CASE_FILE}{re.sub(r'[^A-Za-z0-9._-]', '_', str(le))}.csv" for le in les}
+    paths = {le: f"{output}{CASE_FILE}{re.sub(r'[^A-Za-z0-9._-]', '_', str(le))}.csv" for le in les if le != UNKNOWN_LE}
     seen = {}
     for le, path in paths.items():
         other = seen.setdefault(path.lower(), le)
@@ -1959,24 +1997,37 @@ def write_case_files(paths, issues, labels, delimiter=";"):
             writer.writerow(["Prüfung", "LE", "Fall", "Einreichung (tanC)", "Detail"])
             for p in issues:
                 if p["le"] == le:
-                    writer.writerow([p["problem"], labels.get(le, le), p["case"], p["tan"] or "", p["detail"]])
+                    writer.writerow([p["problem"], *map(dq.text_cell, (labels.get(le, le), p["case"], p["tan"] or "", p["detail"]))])
+
+
+refuse_earlier_case_files = dq.refuse_case_files     # also without case, and in an abandoned staging directory
 
 
 def write_outputs(output, result, delimiter=";", xlsx=False, issues=None):
     """The JSON, the CSVs and the workbook (xlsx) of a result, as main writes them, and with issues (the cases with
     issues of run, --export-case-ids-with-issues) the case files per LE. Returns the paths"""
+    refuse_earlier_case_files(output)
     cases = None if issues is None else case_file_paths(
         output, list(dict.fromkeys(result["entities"][1:] + [p["le"] for p in issues])))
-    with open(f"{output}.json", "w", encoding="utf-8") as f:
-        json.dump(result, f, ensure_ascii=False, indent=1)
-    write_csv(f"{output}.csv", result, delimiter)
-    write_series_csv(f"{output}_zeitreihe.csv", result, delimiter)
-    if xlsx:
-        result_xlsx.write_result(f"{output}.xlsx", result)
-    if cases is not None:
-        write_case_files(cases, issues, result["labels"], delimiter)
-    return ([f"{output}.json", f"{output}.csv", f"{output}_zeitreihe.csv"] + [f"{output}.xlsx"] * xlsx
-            + list((cases or {}).values()))
+    paths = ([f"{output}.json", f"{output}.csv", f"{output}_zeitreihe.csv"] + [f"{output}.xlsx"] * xlsx
+             + list((cases or {}).values()))
+    # written into a private staging directory of this run, then published together (dq.install: destinations checked
+    # first, earlier files restored on an error); only the staging directory is cleaned up
+    stage = dq.staging_dir(os.path.dirname(output))
+    try:
+        part = {p: os.path.join(stage, os.path.basename(p)) for p in paths}
+        with open(part[paths[0]], "w", encoding="utf-8") as f:
+            json.dump(result, f, ensure_ascii=False, indent=1)
+        write_csv(part[paths[1]], result, delimiter)
+        write_series_csv(part[paths[2]], result, delimiter)
+        if xlsx:
+            result_xlsx.write_result(part[f"{output}.xlsx"], result)
+        if cases is not None:
+            write_case_files({le: part[p] for le, p in cases.items()}, issues, result["labels"], delimiter)
+        dq.install(stage, {part[p]: p for p in paths})
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    return paths
 
 
 IGNORED_RUECKFRAGEN = ("--rueckfragen-per-le has no effect any more: no case lists (Rückfragen) are written; use "
@@ -1987,7 +2038,7 @@ EXPORT_HELP = ("also write the cases with issues (plausibility checks) with thei
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     parser.add_argument("input", help="result JSON of export-datenkranz, or a JSON list of submissions")
     parser.add_argument("--from", dest="start", type=date.fromisoformat, help="initial submitted on or after (YYYY-MM-DD)")
     parser.add_argument("--until", dest="end", type=date.fromisoformat, help="initial submitted before (YYYY-MM-DD)")
@@ -1999,7 +2050,7 @@ def main(argv=None):
     parser.add_argument("--resolution", choices=(MONTH, QUARTER), default=MONTH, help="of the time series (default: %(default)s)")
     parser.add_argument("--min-medical-days", type=int, default=14,
                         help="shorter durations from GFK1 to GFK2 count as implausibly short (default: %(default)s)")
-    parser.add_argument("--delimiter", default=";", help="CSV delimiter (default: %(default)s, for Excel with German locale)")
+    parser.add_argument("--delimiter", type=dq.delimiter_argument, default=";", help="CSV delimiter (default: %(default)s, for Excel with German locale)")
     parser.add_argument("--output", default="dnpm-evaluation-matrix", help="output path without extension (default: %(default)s)")
     parser.add_argument("--xlsx", action="store_true",
                         help="also write <output>.xlsx (matrix as counts, bases and shares, data quality, notes), without "
@@ -2015,6 +2066,7 @@ def main(argv=None):
     if args.cutoff and args.reference_date > args.cutoff:
         parser.error("--reference-date must not be after --cutoff")
 
+    refuse_earlier_case_files(args.output)
     issues = [] if args.export_case_ids_with_issues else None
     result = run_file(InputFile(args.input, progress=True), args.start, args.end, args.reference_date,
                       args.min_medical_days, args.resolution, args.cutoff, issues)

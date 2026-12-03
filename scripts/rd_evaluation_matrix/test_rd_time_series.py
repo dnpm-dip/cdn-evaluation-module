@@ -220,14 +220,16 @@ class ReconciliationTests(unittest.TestCase):
             + submission_series("c", datenkranz("t3", type_="addition", submitted="2025-06-01"), site="LE3")
         )
         start, end = date(2026, 1, 1), date(2026, 3, 1)
-        matrix = rdm.run(rows, [rdm.Failure("LE4", "x", "t9", "conversion failed")], None, start, end, REFERENCE, min_cell=1)
+        failure = rdm.Failure("LE4", "x", "t9", "conversion failed", "2025-05-01T08:00:00")
+        matrix = rdm.run(rows, [failure], None, start, end, REFERENCE, min_cell=1)
         series = run(rows, failures=[("LE4", "2025-05-01T08:00:00")], start=start, end=end)
-        # the matrix lists LE3 and LE4 for what is to clarify outside of the period; LE2 has only tested
-        self.assertEqual(matrix["entities"], [rdm.TOTAL, "LE1", "LE3", "LE4"])
-        self.assertEqual(series["entities"], [rdm.TOTAL, "LE1", "LE2", "LE3", "LE4"])
+        # LE3's episode without initial and LE4's failure are of other periods (02.12.2026: dated, as in the oncology
+        # matrix); LE2 has only tested
+        self.assertEqual(matrix["entities"], [rdm.TOTAL, "LE1"])
+        self.assertEqual(series["entities"], [rdm.TOTAL, "LE1", "LE2"])
         self.assertEqual({le: label for le, label in series["labels"].items() if le != "LE2"}, matrix["labels"])
         self.assertEqual(get(series, ts.B_SUBMISSIONS, "Einreichungen test", le="LE2"), 1)
-        self.assertEqual([get(series, ts.B_SUBMISSIONS, ts.NOT_CONVERTED, le=le) for le in ("LE4", rdm.TOTAL)], [0, 0])
+        self.assertEqual(get(series, ts.B_SUBMISSIONS, ts.NOT_CONVERTED), 0)
 
     def test_gfk2_as_in_the_matrix(self):
         built, _, _, _ = rdm.build_cases(mixed_rows())
@@ -722,8 +724,9 @@ class SubmissionTests(unittest.TestCase):
         self.assertEqual(march["periods"], ["2025-03", ts.WHOLE])
         self.assertEqual([get(march, b, i) for i in (ts.SUBMISSIONS, "Einreichungen initial", ts.WITHOUT_INITIAL)], [3, 0, 0])
         self.assertEqual(get(march, ts.B_CASES, ts.CASES), 0)
-        # of the failures, the one without submittedAt; the one of February is out of the period
-        self.assertEqual(get(march, b, ts.NOT_CONVERTED, le="LE2"), 1)
+        # of the failures none: the one of February is out of the period, the one without submittedAt belongs to a run
+        # without --from/--until only (02.12.2026, as in the matrix)
+        self.assertEqual(get(march, b, ts.NOT_CONVERTED, le="LE2"), 0)
         self.assertTrue(any("Kein Fall mit Erstmeldung" in note for note in march["notes"]))
 
 

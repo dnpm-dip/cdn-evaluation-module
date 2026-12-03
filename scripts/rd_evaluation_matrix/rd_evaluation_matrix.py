@@ -26,10 +26,11 @@ Only with --export-case-ids-with-issues (off by default, a deliberate opt-in):
                          PROBLEMS_SECTION) | LE | Fall (case key) | Einreichung (tanC) | Detail; one file per LE and none
                          of all LEs, each for that LE only, never passed on to anyone else. The JSON, CSV and xlsx stay
                          the same, without identifiers.
-Only the rows derived from the diagnosis codes, which tell which disease a case has (CODE_SECTIONS, CODE_ITEMS:
-Orphacode, the disease groups with their status rows, "Diagnose ohne Erkrankungsgruppe"), are suppressed: there an
-LE's count of 1 to --min-cell - 1 (default 5, 1 disables) is shown as "<5", in all outputs
-(primary suppression only, decision of the data holders of 27.11.2026). There is no complementary suppression: a
+By default nothing is suppressed, every count is exact (--min-cell 0, decision of the data holders of 02.12.2026). With
+--min-cell N (N >= 2) only the rows derived from the diagnosis codes, which tell which disease a case has (CODE_SECTIONS,
+CODE_ITEMS: Orphacode, the disease groups with their status rows, "Diagnose ohne Erkrankungsgruppe"), are suppressed:
+there an LE's count of 1 to N - 1 is shown as "<N", in all outputs (primary suppression only, decision of the data
+holders of 27.11.2026). There is no complementary suppression: a
 suppressed count can follow from shown sums (Gesamt, the group totals, the other quarters). Gesamt and every other
 count, share and duration are exact, also the diagnosis status and rates. The section "data_quality" has no rows
 derived from the diagnosis codes and isn't suppressed.
@@ -48,6 +49,7 @@ import csv
 import json
 import os
 import re
+import shutil
 import statistics
 import sys
 import xml.etree.ElementTree as ET
@@ -83,6 +85,7 @@ ASSESSMENT_STATUS = {
 PARTIAL = "partialGeneticDiagnosis"
 
 NEONATE_DAYS = 37  # as in the stakeholders' template (not the WHO's 28)
+AGE_UNKNOWN = "unbekannt (Alter unplausibel)"    # birth after GFK1 or more than 130 years before: in no age group
 NEONATES, CHILDREN, ADOLESCENTS, ADULTS, SENIORS = (
     f"Neonaten (bis {NEONATE_DAYS} Tage)", f"Kinder ({NEONATE_DAYS + 1} Tage - 12 Jahre)", "Jugendliche (13-17 Jahre)",
     "Erwachsene (18-64 Jahre)", "Senioren (65+ Jahre)",
@@ -91,6 +94,8 @@ AGE_GROUPS = (NEONATES, CHILDREN, ADOLESCENTS, ADULTS, SENIORS)
 
 GENOME_LIBRARIES = {"wgs": "WGS", "wgs_lr": "lrWGS"}
 OTHER_LIBRARIES = {"panel": "Panel", "wes": "Exom (WES)", "none": "keine (noch nicht sequenziert)"}
+SEQUENCED_LIBRARIES = {"wgs", "wgs_lr", "panel", "wes"}
+UNKNOWN_LIBRARY = "anderer Wert (nicht im Schema)"     # a libraryType the schema doesn't have: tallied, not sequenced
 EXTENTS = {"singleGenome": "Single", "duoGenome": "Duo", "trioGenome": "Trio"}
 
 OTHER_TESTS = "Array, Einzelgentestung, Chromosomenanalyse, andere"
@@ -255,12 +260,13 @@ P_SHORT_MEDICAL = "Medizinische Bearbeitungsdauer unplausibel kurz"
 P_NO_GENOME = "Keine Genomsequenzierung (libraryType panel/wes)"
 P_PRIOR_AFTER_GFK1 = "Vorbefund nach GFK1"
 P_DIAGNOSIS_WITHOUT_GROUP = "Diagnose ohne Erkrankungsgruppe"
+P_AGE = "Alter unplausibel"
 P_NOT_CONVERTED = "Einreichung nicht konvertierbar"
 P_WITHOUT_INITIAL = "Episode ohne Erstmeldung"
 P_UNREADABLE = "Fall nicht auswertbar"
 STALE = "stale"   # losses: non-convertible submissions of an evaluated episode
 PROBLEMS = (P_GFK1_AFTER_SUBMISSION, P_GFK2_AFTER_SUBMISSION, P_SHORT_MEDICAL, P_NO_GENOME,
-            P_PRIOR_AFTER_GFK1, P_DIAGNOSIS_WITHOUT_GROUP, P_NOT_CONVERTED, P_WITHOUT_INITIAL, P_UNREADABLE)
+            P_PRIOR_AFTER_GFK1, P_DIAGNOSIS_WITHOUT_GROUP, P_AGE, P_NOT_CONVERTED, P_WITHOUT_INITIAL, P_UNREADABLE)
 
 # Scope of the small-cell suppression (--suppress-scope): only the rows derived from the diagnosis codes (default,
 # decision of the data holders of 26.11.2026: "nur auf die Diagnosen selbst (Diagnosecodes)"), or every count. The
@@ -324,6 +330,7 @@ REASON_NONE = "kein Grund angegeben"
 REASON_NOT_EXPORTED = "nicht im Export (Spalte reasonResearchConsentMissing fehlt)"
 REASON_LABELS = tuple(DIP_REASONS.values()) + (REASON_OTHER, REASON_NONE, REASON_NOT_EXPORTED)
 NOT_EXPORTED = object()     # SubmissionRow.reason of an input without the column
+UNKNOWN_LE = "?"            # neither site nor submitterId: such cases go to no LE's case file
 
 
 @dataclass
@@ -341,6 +348,7 @@ class Failure:
     case: str
     tan: str
     error: str
+    submitted_at: str = ""      # submittedAt: the failure is dated and ordered by it
 
 
 def load_submissions(path):
@@ -352,12 +360,14 @@ def load_submissions(path):
 def submissions_from(data, path="input"):
     """load_submissions of the parsed input file (monthly_matrices parses it once for RD and oncology)"""
     if isinstance(data, dict) and "tables" in data:
-        tables = {t["name"]: t for t in data["tables"]}
+        tables = tables_of(data, path)
         if "datenkranz" not in tables:
             raise ValueError(f"{path}: no table 'datenkranz', not a result of export-datenkranz")
 
         def key(r):
-            return json.dumps([r.get("site"), r.get("patient"), r.get("episodeOfCare")])
+            # the resolved LE belongs to the key, also without site: the same patient and episode ids at two LEs
+            # (submitterIds) are two episodes
+            return json.dumps([le_of(r.get("site"), r.get("content")), r.get("patient"), r.get("episodeOfCare")])
 
         exported = "reasonResearchConsentMissing" in (tables["datenkranz"].get("columns") or [])
         rows = [
@@ -367,7 +377,7 @@ def submissions_from(data, path="input"):
             if r.get("useCase") in (None, "RD")
         ]
         failures = [
-            Failure(r.get("site"), key(r), r.get("tan"), str(r.get("error") or ""))
+            Failure(r.get("site"), key(r), r.get("tan"), str(r.get("error") or ""), r.get("submittedAt") or "")
             for r in tables.get("failures", {}).get("rows", [])
             if r.get("useCase") in (None, "RD")
         ]
@@ -377,8 +387,7 @@ def submissions_from(data, path="input"):
         def key(e):
             # the LE belongs to the key: the same local case id at two LEs are two cases; sort_keys makes an
             # object key independent of the order of its fields
-            le = e.get("site") or e["content"].get("metaData", {}).get("submission", {}).get("submitterId")
-            return json.dumps([le, e["case"]], sort_keys=True)
+            return json.dumps([le_of(e.get("site"), e["content"]), e["case"]], sort_keys=True)
 
         exported = any("reasonResearchConsentMissing" in e for e in data)
         return [SubmissionRow(key(e), e.get("submittedAt") or "", e["content"], e.get("site"),
@@ -386,6 +395,24 @@ def submissions_from(data, path="input"):
                 for e in data], []
 
     raise ValueError(f"{path}: neither a result of export-datenkranz nor a list of submissions")
+
+
+def tables_of(data, path="input"):
+    """The tables of an export by name; refuses a name given twice (which of them would count?)"""
+    names = [t.get("name") for t in data["tables"]]
+    twice = sorted({str(n) for n in names if names.count(n) > 1})
+    if twice:
+        raise ValueError(f"{path}: table(s) {', '.join(twice)} more than once, not a result of export-datenkranz")
+    return {t["name"]: t for t in data["tables"]}
+
+
+def le_of(site, content):
+    """The LE of a submission: the site of the export, else the submitterId, else UNKNOWN_LE"""
+    submission = ((content if isinstance(content, dict) else {}).get("metaData") or {}).get("submission") or {}
+    le = str(site or (submission.get("submitterId") if isinstance(submission, dict) else None) or UNKNOWN_LE)
+    if le.casefold() == TOTAL.casefold():
+        raise ValueError(f"LE {le!r}: the name of the column of all LEs is reserved; rename the site of the export")
+    return le
 
 
 def load_linearisation(path):
@@ -419,19 +446,25 @@ def submission_meta(content):
 
 
 def submission_type(content):
-    return submission_meta(content)["type"]
+    """metaData.submission.type, None if missing (the case is then unreadable, not the run)"""
+    return submission_meta(content).get("type")
 
 
 def submitted_order(row):
     """Sort key of a submission by submittedAt: parsed, time zones to UTC (a text sort misorders mixed offsets such
-    as "+01:00" and "Z"); a value that can't be parsed sorts after the parsed ones, by its text"""
+    as "+01:00" and "Z"); without a readable submittedAt by metaData.submission.date (its start), and only without
+    that too after the dated ones, by its text"""
     try:
         t = datetime.fromisoformat(str(row.submitted_at).replace("Z", "+00:00"))
         if t.tzinfo is not None:
             t = t.astimezone(timezone.utc).replace(tzinfo=None)
         return (0, t, "")
     except ValueError:
-        return (1, datetime.min, str(row.submitted_at))
+        try:
+            d = submission_date(getattr(row, "content", None))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            d = None
+        return (0, datetime(d.year, d.month, d.day), "") if d else (1, datetime.min, str(row.submitted_at))
 
 
 def submission_date(content):
@@ -444,6 +477,7 @@ class Case:
     le: str
     submissions: list  # non-test, ordered by submittedAt
     reasons: list = None   # SubmissionRow.reason of each submission
+    last_order: tuple = None    # submitted_order of the latest submission
 
     @property
     def latest(self):
@@ -456,15 +490,14 @@ class Case:
 
 def leistungserbringer(row):
     """The LE of a submission: the site of the export, else the submitterId"""
-    if row.site:
-        return str(row.site)
-    return str(row.content.get("metaData", {}).get("submission", {}).get("submitterId") or "?")
+    return le_of(row.site, row.content)
 
 
 def build_cases(rows, start=None, end=None):
     """
     The cases (episodes with an initial submission, initial submitted in [start, end)), the
-    number of tests left out, the episodes without initial as (LE, key), and the submitterIds by LE
+    number of tests left out, the episodes without initial as (LE, key, tanC, date of the first submission), and the
+    submitterIds by LE
     """
     by_key = {}
     tests = 0
@@ -485,9 +518,14 @@ def build_cases(rows, start=None, end=None):
     for key, subs in by_key.items():
         # stable sort by the parsed submittedAt (time zones to UTC); equal times keep the order of the input
         subs = sorted(subs, key=submitted_order)
-        case = Case(key, leistungserbringer(subs[0]), [r.content for r in subs], [r.reason for r in subs])
+        case = Case(key, leistungserbringer(subs[0]), [r.content for r in subs], [r.reason for r in subs],
+                    submitted_order(subs[-1]))
+        try:
+            first = submission_date(subs[0].content)        # an episode without initial is dated by its first submission
+        except (KeyError, TypeError, ValueError):
+            first = None
         if not any(submission_type(s) == "initial" for s in case.submissions):
-            without_initial.append((case.le, key, case.latest["metaData"].get("tanC")))
+            without_initial.append((case.le, key, case.latest["metaData"].get("tanC"), first))
             continue
         try:
             initial_date = submission_date(case.initial)
@@ -495,8 +533,8 @@ def build_cases(rows, start=None, end=None):
             initial_date = None
         if initial_date is None:
             # an initial submission without a readable date belongs to no period: like an episode without initial
-            # submission (counted in the plausibility checks of every matrix of a run), not an abort of the whole run
-            without_initial.append((case.le, key, case.latest["metaData"].get("tanC")))
+            # submission (counted by its first submission's date), not an abort of the whole run
+            without_initial.append((case.le, key, case.latest["metaData"].get("tanC"), first))
             continue
         if (start and initial_date < start) or (end and initial_date >= end):
             continue
@@ -537,10 +575,15 @@ def permits_research_use(research_consents, reference_date):
         return any(c.get("code") == code for cc in provision.get("code") or [] for c in cc.get("coding") or [])
 
     def find(consent, code):
+        """Every provision of a consent with the code: the top one and the nested ones"""
         top = consent.get("provision") or {}
-        if has_code(top, code):
-            return top
-        return next((p for p in top.get("provision") or [] if has_code(p, code)), None)
+        return [p for p in [top] + list(top.get("provision") or []) if isinstance(p, dict) and has_code(p, code)]
+
+    def in_effect(provision):
+        """A provision whose period covers the date (a missing bound is open)"""
+        period = provision.get("period") or {}
+        start, end = parse_date(period.get("start")), parse_date(period.get("end"))
+        return (start is None or start <= reference_date) and (end is None or end >= reference_date)
 
     def permitted(provision):
         period = provision.get("period") or {}
@@ -551,22 +594,22 @@ def permits_research_use(research_consents, reference_date):
             and (end is None or end >= reference_date)
         )
 
-    decisions = {}
+    decisions, denied = {}, set()
     for rc in research_consents:
         consent = rc.get("scope")
         if not isinstance(consent, dict):
             continue
         for code in RESEARCH_PROVISIONS:
-            if decisions.get(code) is False:  # a denial wins
-                continue
-            provision = find(consent, code)
-            if provision is None:
+            provisions = find(consent, code)
+            if not provisions:
                 decisions.pop(code, None)
-            elif provision.get("type") == "permit" and (parse_date((provision.get("period") or {}).get("start")) or date.min) > reference_date:
-                continue    # a permit that starts after the date is not in effect yet: it neither permits nor denies
-            else:
-                decisions[code] = permitted(provision)
-    return any(decisions.values())
+            for provision in provisions:        # every one: an expired permit and its renewal, a permit and a denial
+                if provision.get("type") == "permit":
+                    # a permit outside its validity (expired, not yet started) neither permits nor takes back another one
+                    decisions[code] = decisions.get(code, False) or permitted(provision)
+                elif in_effect(provision):
+                    denied.add(code)            # an explicit denial in effect at the date beats a permit
+    return any(valid for code, valid in decisions.items() if code not in denied)
 
 
 def dip_reason(case):
@@ -665,6 +708,22 @@ def readable(s):
         return None
 
 
+def day_or_month(s):
+    """A date, a month (YYYY-MM) as its 15th as on the timeline (rd_time_series); None if missing or unreadable"""
+    if isinstance(s, str) and re.fullmatch(r"\d{4}-\d{2}", s.strip()):
+        try:
+            return date(int(s[:4]), int(s[5:7]), 15)
+        except ValueError:
+            return None
+    return readable(s)
+
+
+def follow_up_event(entry):
+    """The identity of a follow-up event within its episode: its followUpDate; without one, the whole entry"""
+    date_ = entry.get("followUpDate")
+    return ("date", date_) if isinstance(date_, str) and date_ else ("entry", json.dumps(entry, sort_keys=True))
+
+
 def follow_up_state(gfk2, fu_dates, deceased, reference_date, months=FU_MONTHS):
     """The follow-up state of a case with GFK2 at the reference date (FU_STATES)"""
     if deceased:
@@ -689,6 +748,11 @@ def evaluate_case(case, reference_date, min_medical_days, follow_up_months=FU_MO
 
     gfk1 = parse_date(meta["molecularBoardDecisionDate"])
     years, days = age(meta["birthDate"], gfk1)
+    implausible_age = days < 0 or years > 130
+    if implausible_age:
+        problems.append((P_AGE, f"{years} Jahre bei Einschluss (metaData.birthDate {meta['birthDate']}, GFK1 {gfk1})"))
+    if any(not isinstance(submission_type(s), str) for s in case.submissions):
+        raise ValueError("metaData.submission.type fehlt oder ist kein Text")
 
     # GFK2: the first case conference after the indication board, over all submissions
     plans = [
@@ -730,6 +794,8 @@ def evaluate_case(case, reference_date, min_medical_days, follow_up_months=FU_MO
                                  "obwohl Sequenzierung und Auswertung dazwischenliegen"))
 
     library_type = diagnosis.get("libraryType") or "none"
+    if library_type not in GENOME_LIBRARIES and library_type not in OTHER_LIBRARIES:
+        library_type = UNKNOWN_LIBRARY
     if library_type in ("panel", "wes"):
         problems.append((P_NO_GENOME,
                          f"case.diagnosisRd.libraryType = {library_type}; das MV GenomSeq verlangt WGS oder lrWGS: "
@@ -784,13 +850,20 @@ def evaluate_case(case, reference_date, min_medical_days, follow_up_months=FU_MO
             follow_up.get("deathDate") is not None if follow_up and follow_up.get("vitalStatus") == "deceased" else None
         ),
     }
-    # the follow-ups of all submissions (a node may send only the latest one with each), each once
-    fu_entries = list({json.dumps(f, sort_keys=True): f for s in case.submissions
+    # the follow-ups of all submissions (a node may send only the latest one with each), each event once: an event is its
+    # followUpDate within the episode, a later submission's version (a correction) replaces an earlier one (decision of
+    # the data holders, 02.12.2026); an entry without followUpDate is an event of its own
+    fu_entries = list({follow_up_event(f): f for s in case.submissions
                        for f in ((s.get("followUp") or {}).get("followUpRds") or []) if isinstance(f, dict)}.values())
-    fu_dates = sorted({d for d in (readable(f.get("followUpDate")) for f in fu_entries) if d})
+    fu_dates = sorted({d for d in (day_or_month(f.get("followUpDate")) for f in fu_entries) if d})
     gfk2 = min(d for d, _ in later) if later else None
-    deceased = any(f.get("vitalStatus") == "deceased" for f in fu_entries)
-    molecular = latest.get("molecular") or {}
+    # deceased at the reference date: a follow-up up to it (or undated) with a death up to it (or undated), as the oncology
+    # matrix: a death reported after the reference date doesn't change the state then
+    deceased = any(f.get("vitalStatus") == "deceased" and (day_or_month(f.get("followUpDate")) or date.min) <= reference_date
+                   and (day_or_month(f.get("deathDate")) or date.min) <= reference_date for f in fu_entries)
+    # molecular of the latest submission that has it: a later submission without molecular (also a correction) leaves it
+    # unchanged (decision of the data holders, 02.12.2026), as in data_quality_mvh.py and the oncology matrix
+    molecular = next((s["molecular"] for s in reversed(case.submissions) if isinstance(s.get("molecular"), dict)), {})
     variants = [
         {name: v.get(name) not in (None, "", []) for name, _ in VARIANT_FIELDS}
         for kind in VARIANT_LISTS for v in molecular.get(kind) or []
@@ -805,8 +878,8 @@ def evaluate_case(case, reference_date, min_medical_days, follow_up_months=FU_MO
         case_status            = OPEN if is_open else status,
         partial                = assessment == PARTIAL,
         sex                    = {"male": "m", "female": "w", "other": "d"}.get(meta.get("gender"), "unbekannt"),
-        age_group              = age_group(years, days),
-        adult                  = years >= 18,
+        age_group              = AGE_UNKNOWN if implausible_age else age_group(years, days),
+        adult                  = None if implausible_age else years >= 18,     # None: in neither block by age
         insurance              = meta.get("coverageType") if meta.get("coverageType") in ("GKV", "PKV") else "andere",
         no_indication          = meta.get("decisionToInclude") is False,
         library_type           = library_type,
@@ -896,6 +969,11 @@ def quartiles(values):
     return q1, q2, q3
 
 
+def is_sequenced(e):
+    """A case that was sequenced: with indication and a sequencing libraryType of the schema"""
+    return not e.no_indication and e.library_type in SEQUENCED_LIBRARIES
+
+
 def matrix_rows(cases, losses, problem_counts, with_groups, months=(), follow_up_months=FU_MONTHS):
     """The rows of the matrix for a set of cases; the same rows for every set"""
     rows = []
@@ -909,12 +987,12 @@ def matrix_rows(cases, losses, problem_counts, with_groups, months=(), follow_up
         add(section, item, len(hits), len(of), base_label, hits, frozenset(e.key for e in of))
 
     # the diagnosis blocks count only cases that were sequenced: a case without indication or with
-    # libraryType none never gets a GFK2 and would otherwise count as "offen"
-    sequenced = [e for e in cases if not e.no_indication and e.library_type != "none"]
+    # libraryType none (or one the schema doesn't have) never gets a GFK2 and would otherwise count as "offen"
+    sequenced = [e for e in cases if is_sequenced(e)]
 
     s = "Fälle"
     add(s, "Fallzahl gesamt (Episoden mit Erstmeldung)", total, members=frozenset(e.key for e in cases))
-    add(s, "davon nicht sequenziert (keine Indikation oder libraryType none, nicht im Diagnosestatus)", total - len(sequenced),
+    add(s, "davon nicht sequenziert (keine Indikation, libraryType none oder unbekannt, nicht im Diagnosestatus)", total - len(sequenced),
         members=frozenset(e.key for e in cases) - frozenset(e.key for e in sequenced))
     add(s, "Einreichungen nicht konvertierbar (nicht in den Fällen)", losses.get(P_NOT_CONVERTED, 0))
     add(s, "davon Episode mit älterem Stand ausgewertet (eine spätere Einreichung nicht konvertierbar)", losses.get(STALE, 0))
@@ -945,7 +1023,7 @@ def matrix_rows(cases, losses, problem_counts, with_groups, months=(), follow_up
         count(s, sex, lambda e: e.sex == sex)
 
     s = "Alter bei Einschluss (GFK1)"
-    for group in AGE_GROUPS:
+    for group in AGE_GROUPS + (AGE_UNKNOWN,):
         count(s, group, lambda e: e.age_group == group)
 
     s = "Versicherung"
@@ -970,6 +1048,7 @@ def matrix_rows(cases, losses, problem_counts, with_groups, months=(), follow_up
     s = "Sequenzierung (libraryType)"
     for code, label in {**GENOME_LIBRARIES, **OTHER_LIBRARIES}.items():
         count(s, label, lambda e: e.library_type == code)
+    count(s, UNKNOWN_LIBRARY, lambda e: e.library_type == UNKNOWN_LIBRARY)
 
     genome = [e for e in cases if e.library_type in GENOME_LIBRARIES]
     s = "WGS-Seq. Art (Fälle mit WGS/lrWGS)"
@@ -1042,7 +1121,7 @@ def matrix_rows(cases, losses, problem_counts, with_groups, months=(), follow_up
     count(s, "mit Orphacode, aber noMatchingCodeExists = true", lambda e: e.orpha_code is not None and e.no_matching_code)
 
     if with_groups:
-        for s, block in zip(DISEASE_GROUP_BLOCKS, (cases, [e for e in cases if e.adult], [e for e in cases if not e.adult])):
+        for s, block in zip(DISEASE_GROUP_BLOCKS, (cases, [e for e in cases if e.adult is True], [e for e in cases if e.adult is False])):
             for group in DISEASE_GROUPS:
                 of_group = [e for e in block if e.group == group]
                 count(s, group, lambda e: e.group == group, block, f"Fälle ({s})")
@@ -1123,7 +1202,7 @@ def suppressed(row, min_cell, hide_value=None, hide_base=None):
 def suppression_note(min_cell, n):
     """The note on the suppressed cells (sheet Hinweise)"""
     if min_cell <= 1:
-        return "Keine Zellen unterdrückt (--min-cell 1)."
+        return "Keine Zellen unterdrückt (Voreinstellung --min-cell 0): alle Zahlen exakt, auch unter 5."
     return (f"Unterdrückt sind nur Fallzahlen von 1 bis {min_cell - 1} (<{min_cell}) in den Diagnosezeilen (Erkrankungsgruppen "
             "mit Status, Diagnose ohne Erkrankungsgruppe, Orphacode) der LEs; keine Sekundärunterdrückung, einzelne Werte "
             "können sich aus Summen ergeben (Gesamt, die Summen der Gruppen, die übrigen Zeiträume). Gesamt und alle "
@@ -1135,7 +1214,7 @@ def suppression_note(min_cell, n):
 # Main
 # ---------------------------------------------------------------------------------------------
 
-def run(rows, failures, heads, start, end, reference_date, min_cell=5, min_medical_days=14,
+def run(rows, failures, heads, start, end, reference_date, min_cell=0, min_medical_days=14,
         suppress_scope=SUPPRESS_CODES, follow_up_months=FU_MONTHS, issues=None):
     """The matrix of the cases with initial submission in [start, end) (None: open), suppressed (primary only).
     issues, a list: receives the cases with issues ({le, problem, case, tan, detail}), never part of the result"""
@@ -1183,20 +1262,20 @@ def quality_section(quality, entities, labels, min_cell):
             hidden += len(small)
     section["suppressed"] = hidden
     section["notes"] = [n for n in section["notes"] if n != dq.NOT_SUPPRESSED] + [
-        "Keine Zellen unterdrückt (--min-cell 1)." if min_cell <= 1 else
+        "Keine Zellen unterdrückt (Voreinstellung --min-cell 0): alle Zahlen exakt, auch unter 5." if min_cell <= 1 else
         f"Unterdrückt wie die Diagnosezeilen der Matrix, nur primär: in den Zeilen, die von den Diagnosecodes abhängen "
         f"(Zeile 23 ohne Orpha-Code und mit weniger als drei Codesystemen), Fallzahl und Basis eines LE von 1 bis "
         f"{min_cell - 1} (<{min_cell}), {hidden} Zellen. Alle anderen Zeilen und Gesamt sind exakt.",
         "Abweichungen von der Matrix: der Abschnitt zählt jede Episode mit datierter Erstmeldung, auch Fälle, die die Matrix "
         "als nicht auswertbar zählt; seine Fallzahl kann daher über der der Matrix liegen. Varianten und Empfehlungen "
         "stammen hier aus der letzten Einreichung, die molecular bzw. einen Plan mit Inhalt enthält; die Matrix wertet die "
-        "Varianten der letzten Einreichung und die Empfehlungen aller Einreichungen aus. Die Spalten sind die LE der "
+        "Varianten der letzten Einreichung mit molecular und die Empfehlungen aller Einreichungen aus. Die Spalten sind die LE der "
         "Matrix (LE mit Fall oder Plausibilitätsprüfung im Zeitraum): Einreichungen (Zeilen 6 und 7) eines LE, der im Zeitraum nur "
         "Korrekturen, Folgemeldungen oder Tests hat, stehen nur in Gesamt."]
     return section
 
 
-def run_joint(rows, failures, heads, periods, reference_date, min_cell=5, min_medical_days=14,
+def run_joint(rows, failures, heads, periods, reference_date, min_cell=0, min_medical_days=14,
               suppress_scope=SUPPRESS_CODES, follow_up_months=FU_MONTHS, start=None, end=None, issues=None):
     """The total matrix over [start, end) and one matrix per period (start, end) of periods, each suppressed on its
     own (primary only). Returns (total result, [result per period]); issues, a list: receives the list of the cases
@@ -1232,7 +1311,7 @@ def evaluate(rows, failures, heads, start, end, reference_date, min_medical_days
     for case in cases:
         try:
             evaluated.append(evaluate_case(case, reference_date, min_medical_days, follow_up_months))
-        except (KeyError, TypeError, ValueError) as error:
+        except (AttributeError, KeyError, TypeError, ValueError) as error:     # also null in a list (priorRds: [null])
             problem(case.le, P_UNREADABLE, case.key, case.latest.get("metaData", {}).get("tanC"), repr(error))
 
     unmapped_heads = set()
@@ -1248,17 +1327,28 @@ def evaluate(rows, failures, heads, start, end, reference_date, min_medical_days
     for e in evaluated:
         for kind, detail in e.problems:
             problem(e.le, kind, e.key, e.tan, detail)
-    for le, key, tan in without_initial:
-        problem(le, P_WITHOUT_INITIAL, key, tan, "nur Folgemeldungen/Ergänzungen/Korrekturen, keine Erstmeldung "
-                "(oder eine Erstmeldung ohne lesbares metaData.submission.date)")
-    evaluated_keys = {e.key for e in evaluated}
+    def in_period(d):
+        """A loss belongs to the period of its date; an undated one to a run without --from/--until only"""
+        return not (start or end) if d is None else not ((start and d < start) or (end and d >= end))
+
+    for le, key, tan, first in without_initial:
+        if in_period(first):        # dated by its first submission
+            problem(le, P_WITHOUT_INITIAL, key, tan, "nur Folgemeldungen/Ergänzungen/Korrekturen, keine Erstmeldung "
+                    "(oder eine Erstmeldung ohne lesbares metaData.submission.date)")
+    # the latest converted submission of every case, whatever its period: a failure is stale if it came after it (a
+    # failure or submission without a comparable time is never called stale)
+    last_order = {c.key: c.last_order for c in (cases if not (start or end) else build_cases(rows)[0])}
     stale = Counter()
     for f in failures:
-        if f.case in evaluated_keys:
-            # a later submission of an evaluated episode: the case is evaluated with an older state
+        if not in_period(readable(f.submitted_at)):     # dated by submittedAt
+            continue
+        # stale: the case is evaluated with an older state, the failed submission came after its latest converted one
+        later = (f.case in last_order and submitted_order(f)[0] == 0 == last_order[f.case][0]
+                 and submitted_order(f) > last_order[f.case])
+        if later:
             stale[str(f.site or "?")] += 1
         problem(str(f.site or "?"), P_NOT_CONVERTED, f.case, f.tan,
-                ("Episode mit älterem Stand ausgewertet; " if f.case in evaluated_keys else "") + f.error[:300])
+                ("Episode mit älterem Stand ausgewertet; " if later else "") + f.error[:300])
 
     les = sorted({e.le for e in evaluated} | {p["le"] for p in problems})
     # plausibility checks counted in cases (submissions for P_NOT_CONVERTED): a case with two problems of a kind counts once
@@ -1387,7 +1477,7 @@ def write_csv(path, result, delimiter=";"):
         for entity in result["entities"]:
             for r in result["rows"]:
                 v = r["values"][entity]
-                writer.writerow([result["labels"][entity], r["section"], r["item"], r["unit"],
+                writer.writerow([dq.text_cell(result["labels"][entity]), r["section"], r["item"], r["unit"],
                                  fmt(v["value"]), r["base_label"] or "", fmt(v["base"]), fmt(v["percent"])])
 
 
@@ -1405,7 +1495,7 @@ def case_file_paths(output, les):
     """{LE: <output>_faelle_mit_auffaelligkeiten_<LE>.csv}, the LE with characters other than letters, digits, . _ -
     as _; refuses two LEs with the same file (also differing only in case, as on macOS and Windows): one would get the
     other's cases"""
-    paths = {le: f"{output}{CASE_FILE}{re.sub(r'[^A-Za-z0-9._-]', '_', str(le))}.csv" for le in les}
+    paths = {le: f"{output}{CASE_FILE}{re.sub(r'[^A-Za-z0-9._-]', '_', str(le))}.csv" for le in les if le != UNKNOWN_LE}
     seen = {}
     for le, path in paths.items():
         other = seen.setdefault(path.lower(), le)
@@ -1423,35 +1513,35 @@ def write_case_files(paths, issues, labels, delimiter=";"):
             writer.writerow(["Prüfung", "LE", "Fall", "Einreichung (tanC)", "Detail"])
             for p in issues:
                 if p["le"] == le:
-                    writer.writerow([p["problem"], labels.get(le, le), p["case"], p["tan"] or "", p["detail"]])
+                    writer.writerow([p["problem"], *map(dq.text_cell, (labels.get(le, le), p["case"], p["tan"] or "", p["detail"]))])
+
+
+refuse_earlier_case_files = dq.refuse_case_files     # also without case, and in an abandoned staging directory
 
 
 def write_outputs(output, result, delimiter=";", xlsx=False, issues=None):
     """The JSON, the CSV and the workbook (xlsx) of a result, as main writes them, and with issues (the cases with
     issues of run, --export-case-ids-with-issues) the case files per LE; a file of them written before an error is
     removed again. Returns the paths"""
+    refuse_earlier_case_files(output)
     cases = None if issues is None else case_file_paths(
         output, list(dict.fromkeys(result["entities"][1:] + [p["le"] for p in issues])))
     paths = [f"{output}.json", f"{output}.csv"] + [f"{output}.xlsx"] * xlsx + list((cases or {}).values())
+    # written into a private staging directory of this run, then published together (dq.install: destinations checked
+    # first, earlier files restored on an error); only the staging directory is cleaned up
+    stage = dq.staging_dir(os.path.dirname(output))
     try:
-        write_json(paths[0], result)
-        write_csv(paths[1], result, delimiter)
+        part = {p: os.path.join(stage, os.path.basename(p)) for p in paths}
+        write_json(part[paths[0]], result)
+        write_csv(part[paths[1]], result, delimiter)
         if xlsx:
-            result_xlsx.write_result(f"{output}.xlsx", result)
+            result_xlsx.write_result(part[f"{output}.xlsx"], result)
         if cases is not None:
-            write_case_files(cases, issues, result["labels"], delimiter)
-    except BaseException:
-        remove_files(paths)
-        raise
+            write_case_files({le: part[p] for le, p in cases.items()}, issues, result["labels"], delimiter)
+        dq.install(stage, {part[p]: p for p in paths})
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
     return paths
-
-
-def remove_files(paths):
-    for path in paths:
-        try:
-            os.remove(path)
-        except FileNotFoundError:
-            pass
 
 
 IGNORED_RUECKFRAGEN = ("--rueckfragen-per-le has no effect any more: no case lists (Rückfragen) are written; use "
@@ -1462,15 +1552,16 @@ EXPORT_HELP = ("also write the cases with issues (plausibility checks) with thei
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     parser.add_argument("input", help="result JSON of export-datenkranz, or a JSON list of submissions")
     parser.add_argument("--orphanet", help="Orphadata linearisation, en_product7.xml (needed for the disease groups)")
     parser.add_argument("--from", dest="start", type=date.fromisoformat, help="initial submitted on or after (YYYY-MM-DD)")
     parser.add_argument("--until", dest="end", type=date.fromisoformat, help="initial submitted before (YYYY-MM-DD)")
     parser.add_argument("--reference-date", type=date.fromisoformat, default=date.today(),
                         help="date the research consents are additionally evaluated at (default: today)")
-    parser.add_argument("--min-cell", type=int, default=5,
-                        help="counts below are suppressed, 1 disables (default: %(default)s)")
+    parser.add_argument("--min-cell", type=int, default=0,
+                        help="RD: suppress an LE's counts of 1 to N - 1 in the rows derived from the diagnosis codes, from N = 2 on; "
+                             "default 0: nothing suppressed, every count exact (decision of the data holders, 02.12.2026)")
     parser.add_argument("--suppress-scope", type=scope_argument, choices=SUPPRESS_SCOPES, default=SUPPRESS_CODES,
                         help="small counts are suppressed only in the rows derived from the diagnosis codes "
                              "(CODE_SECTIONS), all other numbers exact (the only scope; default: %(default)s)")
@@ -1479,7 +1570,7 @@ def main(argv=None):
     parser.add_argument("--follow-up-months", type=int, default=FU_MONTHS,
                         help="follow-up interval: due one interval after GFK2, current with a follow-up in the interval "
                              "before the reference date (default: %(default)s)")
-    parser.add_argument("--delimiter", default=";", help="CSV delimiter (default: %(default)s, for Excel with German locale)")
+    parser.add_argument("--delimiter", type=dq.delimiter_argument, default=";", help="CSV delimiter (default: %(default)s, for Excel with German locale)")
     parser.add_argument("--output", default="rd-evaluation-matrix", help="output path without extension (default: %(default)s)")
     parser.add_argument("--xlsx", action="store_true",
                         help="also write <output>.xlsx (matrix as counts, bases and shares, data quality, notes), "
@@ -1490,6 +1581,7 @@ def main(argv=None):
     if args.rueckfragen_per_le:
         print(IGNORED_RUECKFRAGEN, file=sys.stderr)
 
+    refuse_earlier_case_files(args.output)
     rows, failures = load_submissions(args.input)
     heads = load_linearisation(args.orphanet) if args.orphanet else None
     issues = [] if args.export_case_ids_with_issues else None

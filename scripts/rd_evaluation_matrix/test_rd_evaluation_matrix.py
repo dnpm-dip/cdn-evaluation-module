@@ -254,10 +254,10 @@ class LeTests(unittest.TestCase):
 
     def test_a_failure_of_an_evaluated_episode_is_marked(self):
         # a later submission of an evaluated episode could not be converted: the case keeps its older state
-        failures = [rdm.Failure("UKT", json.dumps("a"), "t2", "conversion failed: x")]
-        result = run([row("a", datenkranz("t1"), site="UKT")], failures=failures)
-        self.assertEqual(get(result, "Fälle", "Fallzahl gesamt (Episoden mit Erstmeldung)", "UKT"), 1)
-        self.assertEqual(get(result, "Fälle", "davon Episode mit älterem Stand ausgewertet (eine spätere Einreichung nicht konvertierbar)", "UKT"), 1)
+        failures = [rdm.Failure("LE-T", json.dumps("a"), "t2", "conversion failed: x", "2025-03-02T10:00:00")]    # after the converted one
+        result = run([row("a", datenkranz("t1"), site="LE-T")], failures=failures)
+        self.assertEqual(get(result, "Fälle", "Fallzahl gesamt (Episoden mit Erstmeldung)", "LE-T"), 1)
+        self.assertEqual(get(result, "Fälle", "davon Episode mit älterem Stand ausgewertet (eine spätere Einreichung nicht konvertierbar)", "LE-T"), 1)
         self.assertEqual(problems(result, rdm.P_NOT_CONVERTED), 1)
 
 
@@ -391,7 +391,7 @@ class RowTests(unittest.TestCase):
         self.assertEqual(problems(result, rdm.P_NO_GENOME), 1)          # t4
         self.assertEqual(get(result, "Indikation", "Keine Indikation zur Genomsequenzierung (metaData.decisionToInclude = false)"), 1)
         # t3 was not sequenced: counted as a case, but not in the diagnosis status (it would be "offen" forever)
-        self.assertEqual(get(result, "Fälle", "davon nicht sequenziert (keine Indikation oder libraryType none, nicht im Diagnosestatus)"), 1)
+        self.assertEqual(get(result, "Fälle", "davon nicht sequenziert (keine Indikation, libraryType none oder unbekannt, nicht im Diagnosestatus)"), 1)
         self.assertEqual([get(result, "Diagnosestatus (alle Fälle)", s) for s in
                           ("Diagnose", "Unklar", "Undiagnostiziert", "offen (Undiagnostiziert, noch keine GFK2)")], [1, 2, 1, 0])
         self.assertEqual(get(result, "Diagnosestatus (alle Fälle)", "Diagnose", field="base"), 4)
@@ -947,7 +947,7 @@ class XlsxTests(unittest.TestCase):
             self.assertEqual("has no effect any more" in self.err.getvalue(), "--rueckfragen-per-le" in args)
 
     def test_the_workbook_has_the_numbers_of_the_json(self):
-        result, xml, _ = self.main("--xlsx", "--rueckfragen-per-le")
+        result, xml, _ = self.main("--xlsx", "--rueckfragen-per-le", "--min-cell", "5")       # suppression only with --min-cell (02.12.2026)
         self.assertEqual(get(result, "Orphacode", "Erkr. ohne Orphacode (keine Orphanet-Kodierung)", "LE-A"), "<5")
         self.assertIn(">&lt;5</t>", xml)                                         # suppressed in the workbook too
         self.assertEqual(quality(result, 4, dq.WITH_INITIAL, "LE-A"), (3, 3, 100.0))

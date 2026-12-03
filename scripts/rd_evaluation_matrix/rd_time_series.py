@@ -176,46 +176,10 @@ def load_failures(path):
         data = json.load(f)
     if not (isinstance(data, dict) and "tables" in data):
         return []
-    tables = {t["name"]: t for t in data["tables"]}
+    tables = rdm.tables_of(data, path)
     return [(r.get("site"), r.get("submittedAt") or "")
             for r in tables.get("failures", {}).get("rows", [])
             if r.get("useCase") in (None, "RD")]
-
-
-def load_dip_reasons(path):
-    """
-    The reason for a missing broad consent of each submission as the DIP states it, by (case key as
-    rdm.load_submissions builds it, tanC), from the column reasonResearchConsentMissing of the export;
-    None if the export has no such column (older exports). For a JSON list of submissions the
-    entries' field reasonResearchConsentMissing is read.
-    """
-    with open(path, encoding="utf-8") as f:
-        data = json.load(f)
-    if isinstance(data, dict) and "tables" in data:
-        table = {t["name"]: t for t in data["tables"]}.get("datenkranz", {})
-        if "reasonResearchConsentMissing" not in (table.get("columns") or []):
-            return None
-        return {
-            (json.dumps([r.get("site"), r.get("patient"), r.get("episodeOfCare")]),
-             ((r.get("content") or {}).get("metaData") or {}).get("tanC")): r.get("reasonResearchConsentMissing")
-            for r in table.get("rows", []) if r.get("useCase") in (None, "RD")
-        }
-    if isinstance(data, list):
-        if not any("reasonResearchConsentMissing" in e for e in data):
-            return None
-        return {(json.dumps(e["case"]), ((e.get("content") or {}).get("metaData") or {}).get("tanC")): e.get("reasonResearchConsentMissing")
-                for e in data}
-    return None
-
-
-def dip_reason(reasons, case):
-    """The DIP reason of the latest submission of a case, as one of the labels of DIP_REASONS or the other labels"""
-    if reasons is None:
-        return DIP_NOT_EXPORTED
-    code = reasons.get((case.key, case.latest.get("metaData", {}).get("tanC")))
-    if not code:
-        return DIP_NONE
-    return dict(DIP_REASONS).get(code, DIP_OTHER)
 
 
 def readable_date(s):
@@ -388,7 +352,7 @@ class Fact:
     timeline: dict = None       # milestone -> days from GFK1, None without a date
 
 
-def fact(case, e, resolution, reference_date, due_days, reasons=None):
+def fact(case, e, resolution, reference_date, due_days):
     consents = case.latest["metaData"].get("researchConsents") or []
     transmitted = any(isinstance(rc.get("scope"), dict) for rc in consents)
 
@@ -416,7 +380,7 @@ def fact(case, e, resolution, reference_date, due_days, reasons=None):
         period               = period_of(rdm.submission_date(case.initial), resolution),
         consent              = consent_state(consents, rdm.submission_date(case.latest)) if transmitted else None,
         justification        = None if transmitted else justification(consents),
-        dip_reason           = dip_reason(reasons, case),
+        dip_reason           = e.consent_reason,     # of the latest submission, as in the matrix (rdm.dip_reason)
         follow_up_submission = bool(follow_ups),
         gfk2_follow_up       = bool(since_gfk2),
         due                  = due,
@@ -475,19 +439,21 @@ def case_lines(facts, unreadable, due_days, no_gfk1=0):
     # the categorical sections of the matrix, with its labels, so the distributions can be followed over time
     for sex in ("m", "w", "d", "unbekannt"):
         count(B_SEX, sex, lambda f: f.e.sex == sex)
-    for group in rdm.AGE_GROUPS:
+    for group in rdm.AGE_GROUPS + (rdm.AGE_UNKNOWN,):
         count(B_AGE, group, lambda f: f.e.age_group == group)
     for insurance in ("GKV", "PKV", "andere"):
         count(B_INSURANCE, insurance, lambda f: f.e.insurance == insurance)
-    for code, label in {**rdm.GENOME_LIBRARIES, **rdm.OTHER_LIBRARIES}.items():
+    for code, label in {**rdm.GENOME_LIBRARIES, **rdm.OTHER_LIBRARIES, rdm.UNKNOWN_LIBRARY: rdm.UNKNOWN_LIBRARY}.items():
         count(B_LIBRARY, label, lambda f: f.e.library_type == code)
     genome = [f for f in facts if f.e.library_type in rdm.GENOME_LIBRARIES]
     for extent in ("Single", "Duo", "Trio"):
         count(B_EXTENT, extent, lambda f: f.e.extent == extent, genome, "Fälle mit WGS/lrWGS")
 
+    # as in the matrix, of the sequenced cases only (rdm.is_sequenced)
+    sequenced = [f for f in facts if rdm.is_sequenced(f.e)]
     for status in rdm.CASE_STATUSES:
-        count(B_STATUS, OPEN if status == rdm.OPEN else status, lambda f: f.e.case_status == status)
-    closed = [f for f in facts if f.e.case_status != rdm.OPEN]
+        count(B_STATUS, OPEN if status == rdm.OPEN else status, lambda f: f.e.case_status == status, sequenced, "sequenzierte Fälle")
+    closed = [f for f in sequenced if f.e.case_status != rdm.OPEN]
     for status in rdm.STATUSES:
         count(B_RATE, status, lambda f: f.e.status == status, closed, "abgeschlossene Fälle")
 
@@ -581,11 +547,11 @@ def is_code_line(line):
     return rdm.is_code_row(SimpleNamespace(section=line.block, item=line.item))
 
 
-def run(rows, failures, start, end, reference_date, min_cell=5, resolution=MONTH, due_days=None, reasons=None,
+def run(rows, failures, start, end, reference_date, min_cell=0, resolution=MONTH, due_days=None,
         suppress_scope=rdm.SUPPRESS_CODES):
     """
     The time series of the submissions (rdm.SubmissionRow) and the failures of the export, given
-    as (site, submittedAt); reasons as load_dip_reasons returns them (None: not in the export).
+    as (site, submittedAt); the DIP's reason for a missing consent is that of the matrix (rdm.dip_reason).
     suppress_scope rdm.SUPPRESS_CODES: only the lines derived from the diagnosis codes are suppressed (none so far),
     all others are exact
     """
@@ -605,12 +571,12 @@ def run(rows, failures, start, end, reference_date, min_cell=5, resolution=MONTH
         try:
             # the plausibility checks are those of the matrix, none are added here (min_medical_days)
             e = rdm.evaluate_case(case, reference_date, 0)
-        except (KeyError, TypeError, ValueError):
+        except (AttributeError, KeyError, TypeError, ValueError):     # as the matrix
             unreadable[(case.le, period_of(initial_date, resolution))] += 1
             if readable_date((case.latest.get("metaData") or {}).get("molecularBoardDecisionDate")) is None:
                 no_gfk1[(case.le, period_of(initial_date, resolution))] += 1
             continue
-        facts.append(fact(case, e, resolution, reference_date, due_days, reasons))
+        facts.append(fact(case, e, resolution, reference_date, due_days))
 
     # block by the calendar period of the submissions; a period None is counted in WHOLE only
     events = Counter()      # (LE, period, item)
@@ -625,7 +591,8 @@ def run(rows, failures, start, end, reference_date, min_cell=5, resolution=MONTH
             first_rows[row.case] = row
         le = rdm.leistungserbringer(row)
         if submitted is None:
-            events[(le, None, WITHOUT_DATE)] += 1
+            if not (start or end):      # undated: in a run without --from/--until only, as in the matrix
+                events[(le, None, WITHOUT_DATE)] += 1
             continue
         if not in_range(submitted):
             continue
@@ -637,24 +604,24 @@ def run(rows, failures, start, end, reference_date, min_cell=5, resolution=MONTH
             follow_ups = content.get("followUp")
             if isinstance(follow_ups, dict) and follow_ups.get("followUpRds"):
                 events[(le, period, SUBMISSIONS_FOLLOW_UP)] += 1
-    for le, key, _ in without_initial:
+    # as in the matrix: by their date, an undated one only in a run without --from/--until
+    for le, key, _, _ in without_initial:
         submitted = readable_submission_date(first_rows[key].content)
-        if submitted is None or in_range(submitted):
+        if (submitted is None and not (start or end)) or (submitted is not None and in_range(submitted)):
             dates += [submitted] if submitted else []
             events[(le, period_of(submitted, resolution) if submitted else None, WITHOUT_INITIAL)] += 1
     for site, submitted_at in failures:
         submitted = readable_date(submitted_at)
-        if submitted is None or in_range(submitted):
+        if (submitted is None and not (start or end)) or (submitted is not None and in_range(submitted)):
             dates += [submitted] if submitted else []
             events[(str(site or "?"), period_of(submitted, resolution) if submitted else None, NOT_CONVERTED)] += 1
 
     first = start or min(dates, default=None)
     last = end - timedelta(days=1) if end else max(dates, default=None)
     periods = periods_between(first, last, resolution) if first and last else []
-    # the LEs of the matrix (it lists every LE with a case or a plausibility check, whatever its
-    # date), and those that only have submissions in this block, e.g. tests
-    les = sorted({f.e.le for f in facts} | {le for le, _ in unreadable} | {le for le, _, _ in without_initial}
-                 | {str(site or "?") for site, _ in failures} | {le for le, _, _ in events})
+    # the LEs of the matrix (every LE with a case or a plausibility check in the period), and those that only have
+    # submissions in this block, e.g. tests
+    les = sorted({f.e.le for f in facts} | {le for le, _ in unreadable} | {le for le, _, _ in events})
 
     # every count also in total and over the whole period
     def spread(le, period):
@@ -722,14 +689,14 @@ def run(rows, failures, start, end, reference_date, min_cell=5, resolution=MONTH
         f"Zeitraum der Blöcke '{B_CASES}', '{B_CONSENT}', '{B_STATUS}', '{B_RATE}', '{B_FOLLOW_UP}' und '{B_TIMELINE}': {unit} der "
         f"Erstmeldung des Falls. Zeitraum des Blocks '{B_SUBMISSIONS}': {unit} der jeweiligen Einreichung "
         "(metaData.submission.date, nicht konvertierbare Einreichungen nach submittedAt); mit --from/--until zählen "
-        "dort nur Einreichungen in diesem Zeitraum, während die Matrix alle nicht konvertierbaren Einreichungen und "
-        "alle Episoden ohne Erstmeldung des Exports zählt.",
+        "dort nur Einreichungen in diesem Zeitraum, wie in der Matrix auch die nicht konvertierbaren Einreichungen und "
+        "die Episoden ohne Erstmeldung (nach ihrer ersten Einreichung); undatierte nur ohne --from/--until.",
         ((f"Unterdrückt werden wie in der Matrix nur Zeilen aus den Diagnosecodes (Orphacode, Erkrankungsgruppen, "
           "--suppress-scope codes); die Zeitreihe hat keine solche Zeile. Alle Zahlen, Anteile, Mediane und Quartile "
           f"sind exakt angegeben, auch unter {min_cell}, auch '{B_STATUS}' und '{B_RATE}': sie zeigen, ob ein Fall "
           "eine Diagnose hat, nicht welche. Die Tabelle ist für die Datenknoten und den jeweiligen LE bestimmt.")
          if min_cell > 1 else
-         "Keine Zellen unterdrückt (--min-cell 1): nur für den internen Gebrauch der Datenknoten."),
+         "Keine Zellen unterdrückt (Voreinstellung --min-cell 0): alle Zahlen exakt, auch unter 5. Nur für die Datenknoten und den jeweiligen LE bestimmt."),
         "Broad Consent bewertet zum Datum der letzten Einreichung. Übermittelt: mindestens ein Eintrag in "
         "metaData.researchConsents mit FHIR-Consent (scope). Nicht gültig, weil abgelaufen oder Zeitraum nicht "
         "erfüllt: mit gültigen Zeiträumen der Provisionen wäre der Consent gültig; abgelehnt: auch dann nicht, die "
@@ -809,13 +776,13 @@ def write_csv(path, result, delimiter=";"):
         writer.writerow(["LE", "Zeitraum", "Block", "Kennzahl", "Wert", "Bezug", "Nenner", "Anteil_%",
                          "Median", "Q1", "Q3", "n"])
         for r in result["rows"]:
-            writer.writerow([result["labels"][r["le"]], r["period"], r["block"], r["item"], fmt(r["value"]),
+            writer.writerow([rdm.dq.text_cell(result["labels"][r["le"]]), r["period"], r["block"], r["item"], fmt(r["value"]),
                              r["base_label"] or "", fmt(r["base"]), fmt(r["percent"]),
                              fmt(r["median"]), fmt(r["q1"]), fmt(r["q3"]), fmt(r["n"])])
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     parser.add_argument("input", help="result JSON of export-datenkranz, or a JSON list of submissions")
     parser.add_argument("--from", dest="start", type=date.fromisoformat,
                         help="initial (block Einreichungen: any submission) submitted on or after (YYYY-MM-DD)")
@@ -824,8 +791,9 @@ def main(argv=None):
     parser.add_argument("--reference-date", type=date.fromisoformat, default=date.today(),
                         help="date the follow-ups are due at, see --follow-up-due-days; best the date of the export "
                              "(default: today)")
-    parser.add_argument("--min-cell", type=int, default=5,
-                        help="counts below are suppressed, 1 disables (default: %(default)s)")
+    parser.add_argument("--min-cell", type=int, default=0,
+                        help="RD: suppress an LE's counts of 1 to N - 1 in the rows derived from the diagnosis codes, from N = 2 on; "
+                             "default 0: nothing suppressed, every count exact (decision of the data holders, 02.12.2026)")
     parser.add_argument("--suppress-scope", type=rdm.scope_argument, choices=rdm.SUPPRESS_SCOPES, default=rdm.SUPPRESS_CODES,
                         help="suppress small counts only in the lines derived from the diagnosis codes (rdm.CODE_SECTIONS; "
                              "the time series has none, so all numbers are exact), or in all blocks (default: %(default)s)")
@@ -833,17 +801,16 @@ def main(argv=None):
     parser.add_argument("--follow-up-due-days", type=int,
                         help="also report the follow-ups of the cases whose GFK2 is at least this many days before "
                              "the reference date, and those within as many days after the GFK2 (default: not reported)")
-    parser.add_argument("--delimiter", default=";", help="CSV delimiter (default: %(default)s, for Excel with German locale)")
+    parser.add_argument("--delimiter", type=rdm.dq.delimiter_argument, default=";", help="CSV delimiter (default: %(default)s, for Excel with German locale)")
     parser.add_argument("--output", default="rd-time-series", help="output path without extension (default: %(default)s)")
     args = parser.parse_args(argv)
     if args.start and args.end and args.start >= args.end:
         parser.error("--from must be before --until")
 
     failures = load_failures(args.input)
-    reasons = load_dip_reasons(args.input)
     rows, _ = rdm.load_submissions(args.input)
     result = run(rows, failures, args.start, args.end, args.reference_date, args.min_cell, args.period,
-                 args.follow_up_due_days, reasons, args.suppress_scope)
+                 args.follow_up_due_days, args.suppress_scope)
 
     with open(f"{args.output}.json", "w", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False, indent=2)

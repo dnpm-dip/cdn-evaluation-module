@@ -93,11 +93,11 @@ FIGURES = (
     Figure("consent_gueltig", "Broad Consent gültig", ts.B_CONSENT, ts.CONSENT_VALID, PERCENT, "Anteil der Fälle"),
     Figure("consent_fehlt", "Broad Consent nicht übermittelt, nach Begründung", ts.B_CONSENT, ts.CONSENT_MISSING, SHARES,
            "Anteil der Fälle", parts=REASONS),
-    Figure("diagnose_alle", "Diagnoserate, alle Fälle", ts.B_STATUS, ts.rdm.DIAGNOSED, PERCENT, "Anteil der Fälle"),
+    Figure("diagnose_alle", "Diagnoserate, sequenzierte Fälle", ts.B_STATUS, ts.rdm.DIAGNOSED, PERCENT, "Anteil der {base}"),
     Figure("diagnose_abgeschlossen", "Diagnoserate, abgeschlossene Fälle", ts.B_RATE, ts.rdm.DIAGNOSED, PERCENT,
            "Anteil der abgeschlossenen Fälle (ohne offene)"),
     Figure("offen", "Offene Fälle", ts.B_STATUS, ts.OPEN, PERCENT,
-           "undiagnostiziert und noch keine GFK2, Anteil der Fälle"),
+           "undiagnostiziert und noch keine GFK2, Anteil der {base}"),
     Figure("followup_inhalt", "Follow-up dokumentiert", ts.B_FOLLOW_UP, ts.GFK2_CONTENT, PERCENT,
            "followUp.followUpRds, Anteil der Fälle mit GFK2", YOUNG_PERIODS),
     Figure("followup_meldung", "Folgemeldung ab der GFK2-Meldung", ts.B_FOLLOW_UP, ts.GFK2_SUBMISSION, PERCENT,
@@ -452,7 +452,7 @@ def page(figure, les, periods, lines, threshold, order):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
     parser.add_argument("input", help="CSV of rd_time_series.py")
     parser.add_argument("--order", choices=("level", "trend", "name"), default="level",
                         help="order of the panels (default: %(default)s)")

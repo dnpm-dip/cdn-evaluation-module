@@ -652,7 +652,7 @@ const PROFIL_ZEILE = window.__jsonDash.profilZeile;
 function ladeStamm() {
   D.le = q("SELECT * FROM le ORDER BY kuerzel");
   D.leMap = new Map(D.le.map((l) => [l.kuerzel, l]));
-  D.leSlug = new Map(D.le.map((l) => [slug(l.kuerzel), l.kuerzel]));
+  D.leSlug = new Map(D.le.map((l) => [l.route || slug(l.kuerzel), l.kuerzel]));      /* route: unique, from build_dashboard.py */
   D.zr = q("SELECT * FROM zeitraum ORDER BY reihenfolge");
   ZR = D.zr.map((z) => z.zeitraum);
   for (const z of D.zr) ZR_KURZ[z.zeitraum] = z.kurz || z.zeitraum;
@@ -719,7 +719,7 @@ function kzGruppen() {
 const gruppeVon = (zeile) => kzGruppen().find((g) => g.zeilen.some((k) => k.zeile === zeile));
 const gruppeId = (id) => kzGruppen().find((g) => g.id === id);
 const kzHref = (k) => (D.profilZeile[k] ? ln("a/" + D.profilZeile[k]) : ln("a"));
-const leSlug = (k) => slug(k);
+const leSlug = (k) => (D.leMap.get(k) || {}).route || slug(k);
 const leLink = (k, klasse) => h("a", { href: ln("le/" + leSlug(k)), class: klasse, "data-tipp": (D.leMap.get(k) || {}).name }, k);
 const zelleHref = (id, le) => ln("a/" + id + "/le/" + leSlug(le));
 /* GFK1 = GFK2: LE ohne dokumentierte zweite Fallkonferenz (exakt 0); ihre Diagnoserate über abgeschlossene Fälle ist überhöht */
@@ -747,6 +747,8 @@ function anzeige(r) {
 function wertText(w, ohneAnteil) {
   if (!w) return h("span", { class: "muted" }, "keine Spalte");
   const a = anteilW(w), t = anzeige(w), z = istUntText(t) ? h("span", { class: "unt-text unt" }, "unterdrückt") : zahlText(t);
+  /* eine unterdrückte Basis („<5“) ist keine fehlende: sie wird genannt */
+  if (a.art === "leer" && w.nenner_text != null && !ohneAnteil) return [z, h("span", { class: "muted unt-text" }, " · Basis " + w.nenner_text)];
   return a.art === "leer" || ohneAnteil ? z : [z, h("span", { class: "muted" }, " · " + a.text)];
 }
 function vergleichBalken(w, t, name) {
@@ -1076,10 +1078,13 @@ function balkenKarte(kz) {
 /* Bearbeitungsdauer: Q1–Q3 als Band, Median als Marke, je LE (ersetzt den Zeitstrahl) */
 function dauerKarte(kz) {
   const g = gruppeVon(kz.zeile), zr = S.zr, zeile = (re) => (g.zeilen.find((k) => re.test(k.kategorie)) || {}).zeile;
-  const zM = kz.zeile, zQ1 = zeile(/^1\. Quartil/), zQ3 = zeile(/^3\. Quartil/), zN = zeile(/^Dauer berechenbar/);
+  const zM = kz.zeile, zQ1 = zeile(/^1\. Quartil/), zQ3 = zeile(/^3\. Quartil/), zN = zeile(/^Dauer berechenbar/), zS = zeile(/^davon GFK2 am Tag der GFK1/);
+  /* n der Statistik: berechenbare Dauern, ohne die nicht mitgerechneten 0 Tage (Onkologie, GFK2 am Tag der GFK1) */
+  const nVon = (e) => (e.n && e.s && e.n.wert != null && e.s.wert != null ? String(e.n.wert - e.s.wert) : e.n ? anzeige(e.n) : null);
+  const WS = zS ? wertJeLe(zS) : new Map();
   const W = [zM, zQ1, zQ3, zN].map((z) => (z ? wertJeLe(z) : new Map())), T = wAlle();
   const alle = [zM, zQ1, zQ3, zN].map((z) => (z ? (T.get(z) || {})[zr] : null));
-  const ein = D.le.map((l) => ({ le: l.kuerzel, m: W[0].get(l.kuerzel), q1: W[1].get(l.kuerzel), q3: W[2].get(l.kuerzel), n: W[3].get(l.kuerzel) })).filter((e) => e.m);
+  const ein = D.le.map((l) => ({ le: l.kuerzel, m: W[0].get(l.kuerzel), q1: W[1].get(l.kuerzel), q3: W[2].get(l.kuerzel), n: W[3].get(l.kuerzel), s: WS.get(l.kuerzel) })).filter((e) => e.m);
   const max = skalaMax(Math.max(...ein.map((e) => (e.q3 && e.q3.wert) || (e.m && e.m.wert) || 0)), false);
   const x = (v) => Math.min(100, (v / max) * 100);
   const liste = h("div", { class: "bz-liste" });
@@ -1092,14 +1097,14 @@ function dauerKarte(kz) {
     }
     if (alle[0] && alle[0].wert != null) spur.append(h("i", { class: "ref", style: "left:" + x(alle[0].wert) + "%" }));
     const t = (r) => (r ? (r.wert != null ? fzahl(r.wert) : "unterdrückt") : "–");
-    liste.append(bzZeile(e.le, spur, e.m.wert == null ? h("span", { class: "unt-text" }, e.m.unterdrueckt ? "unterdrückt" : "–") : [fzahl(e.m.wert) + " Tage", h("small", null, " · n = " + (e.n ? zahlText(anzeige(e.n)) : "–"))],
-      zelleHref(zM, e.le), e.le + " · " + g.abschnitt + "\nMedian " + t(e.m) + " Tage, Quartile " + t(e.q1) + " bis " + t(e.q3) + "\nn = " + (e.n ? zahlText(anzeige(e.n)) : "–")));
+    liste.append(bzZeile(e.le, spur, e.m.wert == null ? h("span", { class: "unt-text" }, e.m.unterdrueckt ? "unterdrückt" : "–") : [fzahl(e.m.wert) + " Tage", h("small", null, " · n = " + zahlText(nVon(e)))],
+      zelleHref(zM, e.le), e.le + " · " + g.abschnitt + "\nMedian " + t(e.m) + " Tage, Quartile " + t(e.q1) + " bis " + t(e.q3) + "\nn = " + zahlText(nVon(e))));
   }
   liste.append(achse(max, ""));
   return h("section", { class: "karte" }, h("h2", null, "Median und Quartile je LE, Tage"),
     h("p", { class: "unter" }, g.abschnitt + ". Band = 1. bis 3. Quartil, Marke = Median, Strich = Median aller LE (" + (alle[0] && alle[0].wert != null ? fzahl(alle[0].wert) + " Tage" : "–") + "). Mediane verschiedener Dauern nicht addieren."),
     liste, h("div", { class: "reihe", style: "margin-top:10px" }, csvKnopf("dauer_" + zM + "_" + zr + ".csv", () => ({ spalten: ["le", "median", "q1", "q3", "n"],
-      zeilen: ein.map((e) => [e.le, e.m && e.m.wert, e.q1 && e.q1.wert, e.q3 && e.q3.wert, e.n ? anzeige(e.n) : ""]) }))));
+      zeilen: ein.map((e) => [e.le, e.m && e.m.wert, e.q1 && e.q1.wert, e.q3 && e.q3.wert, nVon(e) || ""]) }))));
 }
 
 /* ===================================================================== Verteilungen (kategoriale Abschnitte) */
@@ -1204,7 +1209,7 @@ function verteilungsStapel(fac, kl, ws, titel, mitZahlen) {
   const tipp = [titel].concat(fac.kats.map((k, i) => (ws[i] ? k.label + ": " + ws[i].text + (fac.art === "teilung" && ws[i].flex && summe ? " (" + fp(anteile[i]) + (mitUnt ? " der exakt bekannten" : "") + ")" : "") : null)).filter(Boolean));
   return { stapel, tipp: tipp.join("\n"), anteile, summe, mitUnt, leer: ws.every((w) => !w) };
 }
-const SPALTEN_W = "le, zeile, wert_anzeige, wert, unterdrueckt, wert_min, wert_max, anteil_prozent, anteil_prozent_min, anteil_prozent_max";
+const SPALTEN_W = "le, zeile, wert_anzeige, wert, unterdrueckt, wert_min, wert_max, anteil_prozent, anteil_prozent_min, anteil_prozent_max, nenner_text";
 function werteJeLe(fac, zr) {
   const zeilen = [...new Set(fac.kats.map((k) => k.zeile))], roh = new Map();
   for (const r of q("SELECT " + SPALTEN_W + " FROM v_wert WHERE zeitraum = ? AND zeile IN (" + zeilen.map(() => "?").join(",") + ")", [zr].concat(zeilen))) {
@@ -1317,7 +1322,7 @@ function mrSerie(b) {
   kz.sort(istGrund ? (a, c) => GRUENDE.indexOf(kurz.get(a)) - GRUENDE.indexOf(kurz.get(c)) : (a, c) => summeGes(c) - summeGes(a));
   const farbe = new Map(kz.map((k, i) => [k, istGrund ? (GRUENDE.indexOf(kurz.get(k)) < 0 ? "ohne" : grundKl(GRUENDE.indexOf(kurz.get(k))).slice(3)) : i < 6 ? "v" + (i + 1) : i === 6 ? "g7" : "offen"]));
   const total = [...kzGes].find((k) => !kzMonat.has(k) && (!vors || vors.startsWith(k))) || null;
-  const s = { lauf: b.lauf, block: b.block, aufl: b.aufloesung, per, kz, kurz, farbe, total, les: D.le.map((l) => l.kuerzel).filter((l) => les.has(l)), zellen, unt, maske: unt ? mrMaske(zellen, per, kz, [...les]) : new Set() };
+  const s = { lauf: b.lauf, block: b.block, aufl: b.aufloesung, per, kz, kurz, farbe, total, les: D.le.map((l) => l.kuerzel).filter((l) => les.has(l)), zellen, unt, maske: unt && UNT && (UNT.ergaenzend || []).includes(b.lauf) ? mrMaske(zellen, per, kz, [...les]) : new Set() };
   s.zelle = (le, p, k) => { const z = zellen.get(le + "|" + p + "|" + k); if (!z) return null; return s.maske.has(le + "|" + p + "|" + k) ? { w: null, unt: true, maske: true, text: "unterdrückt" } : z; };
   D.mr.set(key, s);
   return s;

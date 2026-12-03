@@ -828,6 +828,18 @@ class DataQualityTests(unittest.TestCase):
         for text in ("nicht auswertbar zurückfragt", "Varianten der letzten Einreichung", "stehen nur in Gesamt"):
             self.assertIn(text, note)
 
+    def test_the_lines_say_what_they_are(self):
+        section = run(self.rows())["data_quality"]
+        self.assertEqual(section["format"], dq.FORMAT)
+        by_item = {(r["query_id"], r["item"]): r for r in section["rows"]}
+        extent = "19.enum.case.diagnosisRd.diagnosticExtent"
+        self.assertEqual((by_item[(extent, "trioGenome")]["in_schema"], by_item[(extent, "trioGenome")]["fields"]),
+                         (True, ["case.diagnosisRd.diagnosticExtent"]))
+        self.assertEqual(by_item[("23.enum.case.diagnosisRd.noMatchingCodeExists#2", dq.MISSING)]["special"], "missing")
+        self.assertTrue(by_item[("23.enum.case.diagnosisRd.noMatchingCodeExists#2", dq.MISSING)]["by_diagnosis_code"])
+        self.assertEqual(by_item[("27.distribution.molecular.smallVariants[]", "Median")]["stat"], "median")
+        self.assertTrue(by_item[("33.fill.molecular.smallVariants[].zygosity", dq.PRESENT_ANY)]["per_case"])
+
     def test_only_rd_submissions(self):
         other = datenkranz("t9")
         other["metaData"]["submission"]["diseaseType"] = "oncological"

@@ -9,8 +9,8 @@ matrix as shares), "Datenqualität" (the section "data_quality" of the result, s
 left out for a result without it) and "Hinweise" (the notes). One line per row of the matrix, one column
 per LE. The numbers are those of the result JSON, also a suppressed "<5".
 
-The Rückfragen (result["problems"], with case keys) are never written: they go to the LE concerned only,
-as <output>_rueckfragen_<LE>.csv.
+Only the matrix, the data-quality section and the notes are written, never a case key: a "problems" list (case
+keys, TANs) in a result JSON of a version before 12/2026 is left out.
 
 Also a command, for a result JSON written earlier:
   python3 result_xlsx.py rd-evaluation-matrix.json [--output rd-evaluation-matrix.xlsx]
@@ -108,7 +108,7 @@ def write_xlsx(path, sheets):
 
 
 def result_sheets(result):
-    """The sheets of a result of one of the matrix scripts; without its Rückfragen"""
+    """The sheets of a result of one of the matrix scripts"""
     entities = result["entities"]
     labels = [result["labels"].get(e, e) for e in entities]
 

@@ -11,7 +11,7 @@ Standard library only, Python 3.10 or later (tests pass with 3.9 and 3.15).
 ```sh
 python3 dnpm_evaluation_matrix.py export-datenkranz_2026-11-01_10-00-00.json \
   --from 2025-07-01 --until 2026-11-01 --reference-date 2026-11-01 --resolution month \
-  --rueckfragen-per-le --xlsx --output onko-matrix
+  --xlsx --output onko-matrix
 python3 -m unittest discover -s scripts/dnpm_evaluation_matrix          # tests
 python3 make_synthetic.py --output synthetic-export.json                # synthetic export for dashboards
 python3 make_synthetic.py --output synthetic-export.json --rd-cases 1000   # ... with rare disease cases as well
@@ -19,7 +19,7 @@ python3 make_synthetic.py --output synthetic-export.json --rd-cases 1000   # ...
 
 `--xlsx` also writes `<output>.xlsx`: the matrix as counts (`Anzahl`), bases (`Basis`) and shares (`Anteil %`), the
 data-quality section (`Datenqualität`) and the notes (`Hinweise`), one column per LE, written with the standard
-library and without a template (`scripts/data_quality_mvh/result_xlsx.py`); like the JSON it has no Rückfragen. The
+library and without a template (`scripts/data_quality_mvh/result_xlsx.py`). The
 time series stays in `<output>_zeitreihe.csv` and the JSON.
 
 The result JSON has under `data_quality` the data-quality queries of the query sheet for the oncology cases
@@ -27,12 +27,20 @@ The result JSON has under `data_quality` the data-quality queries of the query s
 per case in its last state, each line with level, base and share, for the period and the LEs of the matrix, not
 suppressed. It counts every episode with a dated initial submission, also a case the matrix can't read.
 
-Options: `--from`/`--until` (cases by the date of their initial submission, submissions and Rückfragen by
-their own date), `--cutoff` (data as of a date: later submissions are ignored, so a new export doesn't
+Options: `--from`/`--until` (cases by the date of their initial submission, submissions and non-convertible
+submissions by their own date), `--cutoff` (data as of a date: later submissions are ignored, so a new export doesn't
 change old periods), `--reference-date` (consent validity, due follow-ups; default `--cutoff`, else today; must
 not be after `--cutoff`), `--resolution month|quarter`, `--min-medical-days` (default 14), `--delimiter`,
-`--output`, `--rueckfragen-per-le` (**recommended**: only one `<output>_rueckfragen_<LE>.csv` per LE and no file
-of all LEs, so that each LE gets only its own case keys).
+`--output`, `--export-case-ids-with-issues` (below). `--rueckfragen-per-le` of earlier versions is accepted and has no
+effect (one line on stderr); it does not switch the case lists on.
+
+**No case identifiers by default.** No output contains a case key, TAN, episode or patient id. The plausibility
+checks below are counted per LE and period in the section `Plausibilitätsprüfungen (Anzahl Fälle)` (until 11/2026
+`Rückfragen an LE (…)`, with the cases in `*_rueckfragen*.csv`); by default the script writes no case lists. Sites
+clarify their individual cases in their own systems, not from these outputs. Only with
+`--export-case-ids-with-issues` (off by default) it also writes `<output>_faelle_mit_auffaelligkeiten_<LE>.csv`: the
+cases with issues of that LE alone (Prüfung; LE; Fall; Einreichung (tanC); Detail), one file per LE and none of all
+LEs, for the LE concerned only and not to be passed on. The other outputs are the same with and without it.
 
 **No suppression.** By decision of the data holders (26.11.2026) the oncology matrix and its time series are not
 suppressed: every count, base, share and statistic is exact, also below 5, and there are no options for it
@@ -64,11 +72,10 @@ export maps to, and the BfArM KDK schema (MVGenomseq_KDK, main of 2026-08-05).
 
 | File | Content |
 |---|---|
-| `<output>.json` | `title`, `period`, `reference_date`, `cutoff`, `entities` (`Gesamt` + LEs), `labels`, `rows`, `notes`, `time_series` (no case keys: the Rückfragen are in the CSV files only) |
+| `<output>.json` | `title`, `period`, `reference_date`, `cutoff`, `entities` (`Gesamt` + LEs), `labels`, `rows`, `notes`, `time_series`, `data_quality` (no case keys) |
 | `<output>.csv` | LE; Abschnitt; Kategorie; Einheit; Wert; Bezug; Basis; Anteil (%) |
 | `<output>_zeitreihe.csv` | LE; Zeitraum; Abschnitt; Kategorie; Einheit; Wert; Bezug; Basis; Anteil (%) |
-| `<output>_rueckfragen.csv` | LE; Problem; Fall; Einreichung (tanC); Detail (case keys of all LEs: for the KDK only); not written with `--rueckfragen-per-le` |
-| `<output>_rueckfragen_<LE>.csv` | the same, one file per LE (`--rueckfragen-per-le`, recommended) |
+| `<output>_faelle_mit_auffaelligkeiten_<LE>.csv` | only with `--export-case-ids-with-issues`: Prüfung; LE; Fall; Einreichung (tanC); Detail, the cases with issues of that LE, for that LE only |
 
 `rows[]`: `{key, section, item, unit, base_label, values: {entity: {value, base, percent}}}` as in the RD
 script. `time_series`: `{resolution, periods: ["2025-09", ...], rows: [{key, section, item, unit,
@@ -87,8 +94,8 @@ date (it gives the months of the first and last initial submission, or the `--fr
   are taken from the latest submission that has them; follow-ups (`followUp.followUpOds[]`) and their
   therapies are collected over all submissions (deduplicated).
 - **Period**: a case belongs to the month/quarter of its initial submission (`metaData.submission.date`);
-  section *Einreichungen* counts each submission in the period of its own date; Rückfragen follow the case,
-  failures their `submittedAt`. Every period from `--from` (or the first date) to `--until` (or the last) is
+  section *Einreichungen* counts each submission in the period of its own date; plausibility checks follow
+  the case, failures their `submittedAt`. Every period from `--from` (or the first date) to `--until` (or the last) is
   listed, also those without data.
 - **Population**: *sequenced* = `metaData.decisionToInclude` not false and `case.diagnosisOd.libraryType`
   in wgs, wgs_lr, wes, panel. GFK2 outcome, implementation and molecular findings refer to the sequenced
@@ -100,13 +107,13 @@ date (it gives the months of the first and last initial submission, or the `--fr
   the first submission that carries a plan**. The DIP mapping writes the latest therapy-board care plan at
   the time of each submission (`MTBMappings`: `maxByOption(issuedOn)`), so GFK2 is the latest MTB before
   that submission; an earlier MTB is not visible. Unlike the RD script, which takes the first plan date
-  after GFK1, a GFK2 before GFK1 is not skipped but asked back ("GFK2 vor GFK1").
+  after GFK1, a GFK2 before GFK1 is not skipped but counted ("GFK2 vor GFK1").
 - **Implemented recommendation**: a `followUpOds[].therapies[].reference` equal to the `identifier` of a
   `recommendedSystemicTherapies[]` or `recommendedStudies[]` entry of the case (Technische Spezifikation:
   "Identifier der recommendedSystemicTherapies oder recommendedStudies").
 - Robustness: `null` where a list or object is expected is read as empty; a case that still can't be read
   (no `metaData.molecularBoardDecisionDate`, no `birthDate`, no `case.diagnosisOd`, no dated initial)
-  becomes a Rückfrage "Fall nicht auswertbar" instead of aborting the run. Each submission's dates are
+  is counted as "Fall nicht auswertbar" instead of aborting the run. Each submission's dates are
   checked against its own date. A non-convertible later submission of an evaluated case is marked
   ("Episode mit älterem Stand ausgewertet").
 
@@ -150,7 +157,7 @@ Base "Fälle" = all cases of the entity and period unless stated otherwise.
 | Follow-up: Pflichtfelder nach SOP | per follow-up entry: `followUpDate` readable, `vitalStatus` living/deceased, ECOG 0-5; per follow-up therapy: `therapyStartDate` readable, `substances`; `therapyResponseDate` of therapies with a response | `followUpOds[]`, `followUpOds[].therapies[]` |
 | Follow-up: Ansprechen, Allgemeinzustand und Vitalstatus | response documented of started recommendations begun ≥ 8 weeks before the reference date; ECOG 0-5 in the latest follow-up; vital status of the latest follow-up (deceased, living, not given, no follow-up) | `therapyResponse`, `ecogPerformanceStatusScore`, `vitalStatus` |
 | Füllgrad optionaler Felder (Fälle, Vortherapien, Therapieempfehlungen, Follow-up-Therapien, SNV/Indel, CNV) | share of entries with the field filled | the optional fields of OncologyCase, Plan, FollowUp, Molecular (see rows) |
-| Rückfragen an LE | count per problem (cases; non-convertible: submissions) | below |
+| Plausibilitätsprüfungen (Anzahl Fälle) | count per check (cases; non-convertible: submissions) | below |
 
 ### Follow-up after the MTB (follow-up SOP of the network)
 
@@ -164,7 +171,7 @@ Datenkranz carries them. Base: the sequenced cases with a GFK2 date (`with_mtb` 
 | Kategorie 1 | an implemented recommendation (a follow-up therapy whose `reference` is a recommendation, as in *Umsetzung*); interval 3 months |
 | Kategorie 2 | a therapy or study recommendation, none started; interval 3 months, from 24 months after GFK2 on 12 months (the SOP limits the follow-up of recommendations not started to two years; the case is then followed up for vital status like category 3) |
 | Kategorie 3 | no therapy or study recommendation (no target); interval 12 months |
-| verstorben | `vitalStatus` deceased in any follow-up: no further follow-up due (also if a later follow-up says living; a `deathDate` without deceased doesn't count, it is a Rückfrage) |
+| verstorben | `vitalStatus` deceased in any follow-up: no further follow-up due (also if a later follow-up says living; a `deathDate` without deceased doesn't count, it is a plausibility check) |
 | noch nicht fällig | GFK2 less than one interval before the reference date |
 | lost to follow-up | not deceased, GFK2 ≥ 12 months before the reference date, and no `followUpDate` or `lastContactDate` in the 12 months before it ("no contact for a year"). `followUpDate` is the date of the documentation, used as the date of contact. As the SOP has it, the follow-up ends here: such a case is neither due nor overdue (a state of its own; until 25.11.2026 it was counted as overdue) |
 | dates | `followUpDate` and `lastContactDate` as on the timeline: a month (`YYYY-MM`) as its 15th, the same for contact, state and the days to the first follow-up (the earliest `followUpDate` from GFK2 on); deceased at the reference date only by a follow-up and death date up to it |
@@ -205,7 +212,7 @@ Mesotheliom C40-C41, C45-C49; Melanom C43; Mamma C50; Gynäkologisch C51-C58; Pr
 C64-C68; ZNS/Auge C69-C72; Schilddrüse/endokrin C73-C75; CUP/ungenau/sekundär C76-C80; Hämatologisch
 C81-C96, D45-D47; sonstige bösartige (other C); in situ D00-D09; gutartig/unsicheres Verhalten (other D).
 
-### Rückfragen (to clarify with the LE)
+### Plausibilitätsprüfungen (counts per LE, no case lists)
 
 | Problem | Definition |
 |---|---|

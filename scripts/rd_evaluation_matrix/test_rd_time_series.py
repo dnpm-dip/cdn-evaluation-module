@@ -17,7 +17,8 @@ from types import SimpleNamespace
 
 import rd_evaluation_matrix as rdm
 import rd_time_series as ts
-from test_rd_evaluation_matrix import REFERENCE, broad_consent, datenkranz, row, synthetic
+from test_rd_evaluation_matrix import (REFERENCE, SECRETS, broad_consent, datenkranz, identifiers_in, row,
+                                       secret_export, synthetic)
 
 try:
     import plot_time_series as plots
@@ -727,6 +728,14 @@ class SubmissionTests(unittest.TestCase):
 
 
 class InputOutputTests(unittest.TestCase):
+
+    def test_no_output_has_a_case_identifier(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            secret_export(os.path.join(tmp, "export.json"))
+            os.mkdir(os.path.join(tmp, "out"))
+            main(os.path.join(tmp, "export.json"), "--output", os.path.join(tmp, "out", "series"), "--min-cell", "1")
+            self.assertEqual(sorted(os.listdir(os.path.join(tmp, "out"))), ["series.csv", "series.json"])
+            self.assertEqual(identifiers_in(os.path.join(tmp, "out"), SECRETS), [])
 
     def test_reads_the_failures_of_the_export_as_the_matrix(self):
         export = {"tables": [

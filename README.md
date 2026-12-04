@@ -87,7 +87,11 @@ run export --site UKT --output /out
 for MTB, rare diseases for RD) by the mappings of
 [bfarm-schema-dto-model](https://github.com/dnpm-dip/bfarm-schema-dto-model), listing those that
 couldn't be read or converted with the error. The submitter and data node IDs come from the
-mappings' config, given as file in `CCDN_BFARM_MAPPINGS_CONFIG_FILE`, else its built-in defaults.
+mappings' config, given as file in `CCDN_BFARM_MAPPINGS_CONFIG_FILE`, else its built-in defaults;
+submissions of sites missing there fail with `key not found: <site>`. The central-data-node's own
+`config.json` has that format, so in
+[central-data-node-deployment](https://github.com/dnpm-dip/central-data-node-deployment) the
+evaluation service uses it by default (`/ccdn_config/config.json`) and knows the same sites as the node.
 ```
 run export-datenkranz --site UKT --usecase RD --output /out
 ```

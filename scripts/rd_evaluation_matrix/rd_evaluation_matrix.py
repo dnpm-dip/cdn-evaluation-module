@@ -902,7 +902,8 @@ def evaluate_case(case, reference_date, min_medical_days, follow_up_months=FU_MO
         management             = management,
         management_recommended = management_recommended,
         orpha_code             = orpha_code,
-        icd10_codes            = [c["code"] for c in codings if c.get("system") == ICD10GM],
+        # only codes that are strings: a null code carries nothing and broke disease_group (outside the per-case try)
+        icd10_codes            = [c["code"] for c in codings if c.get("system") == ICD10GM and isinstance(c.get("code"), str)],
         no_matching_code       = diagnosis.get("noMatchingCodeExists") is True,
         case_fields            = case_fields,
         variants               = variants,

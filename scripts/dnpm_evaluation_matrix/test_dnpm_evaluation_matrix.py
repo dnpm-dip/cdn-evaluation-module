@@ -1493,5 +1493,41 @@ class DataQualityTests(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(tmp, "plain.xlsx")))
 
 
+
+class Gfk2OfTheSameSubmissionTests(unittest.TestCase):
+    """GFK2 is compared with the GFK1 of the submission it comes from (synthetic data)"""
+
+    def test_a_later_gfk1_doesnt_make_the_first_gfk2_impossible(self):
+        # first submission: GFK1 10.01., MTB 20.02.; a correction moves GFK1 to 01.03. and reports MTB 20.03.
+        rows = [row("a", datenkranz("t1", gfk1="2025-01-10", mtb="2025-02-20", submitted="2025-03-01")),
+                row("a", datenkranz("t2", type_="correction", gfk1="2025-03-01", mtb="2025-03-20", submitted="2025-04-01"))]
+        result = run(rows)
+        self.assertEqual(problems(result, dm.P_GFK2_BEFORE_GFK1), 0)
+        self.assertEqual(problems(result, dm.P_MILESTONE_BEFORE_GFK1), 0)
+        self.assertEqual(get(result, "Bearbeitungsdauer medizinisch (GFK1 bis GFK2)", "Median (Tage)"), 41.0)
+        self.assertEqual(get(result, dm.TIMELINE, "GFK2 (MTB): Median (Tage)"), 41.0)
+
+    def test_gfk2_before_gfk1_within_one_submission_is_still_found(self):
+        result = cases(datenkranz("t1", gfk1="2025-03-01", mtb="2025-02-20", submitted="2025-04-01"))
+        self.assertEqual(problems(result, dm.P_GFK2_BEFORE_GFK1), 1)
+
+    def test_the_warnings_name_the_gfk1_they_compare_with(self):
+        # first submission: GFK1 01.03., MTB 20.02. (impossible within it); a correction moves GFK1 to 10.01.
+        rows = [row("a", datenkranz("t1", gfk1="2025-03-01", mtb="2025-02-20", submitted="2025-03-05")),
+                row("a", datenkranz("t2", type_="correction", gfk1="2025-01-10", mtb="2025-02-20", submitted="2025-04-01"))]
+        e = dm.evaluate_case(dm.build_cases(rows)[0][0], REFERENCE, 14)
+        details = dict(e.problems)
+        self.assertEqual(details[dm.P_GFK2_BEFORE_GFK1], "GFK2 2025-02-20 vor GFK1 2025-03-01 (derselben Einreichung)")
+        self.assertEqual(details[dm.P_MILESTONE_BEFORE_GFK1], "GFK2 (MTB) 2025-02-20 vor GFK1 2025-03-01")
+
+    def test_without_gfk1_in_the_first_plan_submission_the_latest_stands_in_and_says_so(self):
+        first = datenkranz("t1", gfk1="2025-01-10", mtb="2025-02-20", submitted="2025-03-05")
+        del first["metaData"]["molecularBoardDecisionDate"]
+        rows = [row("a", first), row("a", datenkranz("t2", type_="correction", gfk1="2025-03-01", mtb="2025-02-20",
+                                                      submitted="2025-04-01"))]
+        e = dm.evaluate_case(dm.build_cases(rows)[0][0], REFERENCE, 14)
+        self.assertEqual(dict(e.problems)[dm.P_GFK2_BEFORE_GFK1], "GFK2 2025-02-20 vor GFK1 2025-03-01 (der letzten Einreichung)")
+
+
 if __name__ == "__main__":
     unittest.main()

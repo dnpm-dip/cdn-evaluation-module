@@ -952,6 +952,9 @@ def evaluate_case(case, reference_date, min_medical_days):
     mtbs = [(parse_date(dig(s, "plan", "carePlanOd", "molecularBoardDecisionDate")), s)
             for s in case.submissions if isinstance(s.get("plan"), dict)]
     gfk2, first_reporting = next(((d, s) for d, s in mtbs if d), (None, None))   # submissions are ordered by time
+    # GFK2 is compared with the GFK1 of the same submission: a later submission may move GFK1 (with its plan), and the
+    # GFK2 of the first submission against the GFK1 of the latest gives a "GFK2 vor GFK1" that no state of the case has
+    gfk1_of_gfk2 = (parse_date(dig(first_reporting, "metaData", "molecularBoardDecisionDate")) or gfk1) if gfk2 else gfk1
     if gfk2:
         at = submitted(first_reporting)
         if at and gfk2 > at:
@@ -959,16 +962,16 @@ def evaluate_case(case, reference_date, min_medical_days):
             problems.append((P_GFK2_AFTER_SUBMISSION,
                              f"plan.carePlanOd.molecularBoardDecisionDate {gfk2} nach metaData.submission.date {at} "
                              f"({(gfk2 - at).days} Tage, Einreichung {dig(first_reporting, 'metaData', 'tanC')})"))
-        if gfk2 < gfk1:
+        if gfk2 < gfk1_of_gfk2:
             impossible = True
-            problems.append((P_GFK2_BEFORE_GFK1, f"GFK2 {gfk2} vor GFK1 {gfk1}"))
+            problems.append((P_GFK2_BEFORE_GFK1, f"GFK2 {gfk2} vor GFK1 {gfk1_of_gfk2} (derselben Einreichung)"))
     medical_days = documentary_days = None
     if gfk2 and not impossible:
-        medical_days = (gfk2 - gfk1).days
+        medical_days = (gfk2 - gfk1_of_gfk2).days
         at = submitted(first_reporting)
         documentary_days = (at - gfk2).days if at else None
         if medical_days < min_medical_days:
-            problems.append((P_SHORT_MEDICAL, f"GFK1 {gfk1} bis GFK2 {gfk2}: {medical_days} Tage "
+            problems.append((P_SHORT_MEDICAL, f"GFK1 {gfk1_of_gfk2} bis GFK2 {gfk2}: {medical_days} Tage "
                              f"(< {min_medical_days}), obwohl Sequenzierung und Auswertung dazwischenliegen"))
 
     main = diagnosis.get("mainDiagnosis") if isinstance(diagnosis.get("mainDiagnosis"), dict) else {}
@@ -1077,6 +1080,8 @@ def evaluate_case(case, reference_date, min_medical_days):
         "Erstes Follow-up": min(fu_dates, default=None),
     }
     timeline = {name: (d - gfk1).days if d else None for name, d in milestone_dates.items()}
+    if gfk2:
+        timeline["GFK2 (MTB)"] = (gfk2 - gfk1_of_gfk2).days      # as the medical duration: GFK1 of the same submission
     early_milestones = [f"{name} {milestone_dates[name]}" for name, after in MILESTONES
                         if after and timeline[name] is not None and timeline[name] < 0]
     if early_milestones:

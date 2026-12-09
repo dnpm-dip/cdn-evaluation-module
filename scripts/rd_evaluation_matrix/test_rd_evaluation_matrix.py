@@ -1058,3 +1058,14 @@ class CaseFileTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NullCodeTests(unittest.TestCase):
+    """A null ICD-10-GM code must not break the run with the linearisation (synthetic data)"""
+
+    def test_a_null_icd10_code_is_ignored(self):
+        result = cases(datenkranz("t1", icd10=None), datenkranz("t2", icd10="G71.0", orpha="ORPHA:98006"))
+        total = {g: get(result, "Erkrankungsgruppen gesamt", g) for g in rdm.DISEASE_GROUPS}
+        self.assertEqual(sum(total.values()), 2)
+        self.assertEqual(total[rdm.NEUROMUSCULAR], 1)
+        self.assertEqual(problems(result, rdm.P_UNREADABLE), 0)

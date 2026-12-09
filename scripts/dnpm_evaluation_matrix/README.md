@@ -107,7 +107,11 @@ date (it gives the months of the first and last initial submission, or the `--fr
   the first submission that carries a plan**. The DIP mapping writes the latest therapy-board care plan at
   the time of each submission (`MTBMappings`: `maxByOption(issuedOn)`), so GFK2 is the latest MTB before
   that submission; an earlier MTB is not visible. Unlike the RD script, which takes the first plan date
-  after GFK1, a GFK2 before GFK1 is not skipped but counted ("GFK2 vor GFK1").
+  after GFK1, a GFK2 before GFK1 is not skipped but counted ("GFK2 vor GFK1"). GFK2 is measured against the
+  GFK1 of the same submission (medical duration, "GFK2 vor GFK1", the GFK2 milestone of the timeline): a later
+  submission may move GFK1 together with its plan, and the GFK2 of the first submission against the GFK1 of
+  the latest gave a "GFK2 vor GFK1" that neither state contains. All other dates refer to the GFK1 of the
+  latest submission.
 - **Implemented recommendation**: a `followUpOds[].therapies[].reference` equal to the `identifier` of a
   `recommendedSystemicTherapies[]` or `recommendedStudies[]` entry of the case (Technische Spezifikation:
   "Identifier der recommendedSystemicTherapies oder recommendedStudies").

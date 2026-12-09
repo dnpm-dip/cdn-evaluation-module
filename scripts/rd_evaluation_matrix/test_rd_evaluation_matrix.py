@@ -1056,9 +1056,6 @@ class CaseFileTests(unittest.TestCase):
 
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class NullCodeTests(unittest.TestCase):
     """A null ICD-10-GM code must not break the run with the linearisation (synthetic data)"""
@@ -1069,3 +1066,7 @@ class NullCodeTests(unittest.TestCase):
         self.assertEqual(sum(total.values()), 2)
         self.assertEqual(total[rdm.NEUROMUSCULAR], 1)
         self.assertEqual(problems(result, rdm.P_UNREADABLE), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

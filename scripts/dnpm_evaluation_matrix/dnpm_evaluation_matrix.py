@@ -954,7 +954,10 @@ def evaluate_case(case, reference_date, min_medical_days):
     gfk2, first_reporting = next(((d, s) for d, s in mtbs if d), (None, None))   # submissions are ordered by time
     # GFK2 is compared with the GFK1 of the same submission: a later submission may move GFK1 (with its plan), and the
     # GFK2 of the first submission against the GFK1 of the latest gives a "GFK2 vor GFK1" that no state of the case has
-    gfk1_of_gfk2 = (parse_date(dig(first_reporting, "metaData", "molecularBoardDecisionDate")) or gfk1) if gfk2 else gfk1
+    same = parse_date(dig(first_reporting, "metaData", "molecularBoardDecisionDate")) if gfk2 else None
+    # ponytail: without a readable GFK1 in that submission (the DIP requires one) the latest GFK1 stands in, and the
+    # warning says so instead of claiming the same submission
+    gfk1_of_gfk2, pair = (same, "derselben Einreichung") if same else (gfk1, "der letzten Einreichung")
     if gfk2:
         at = submitted(first_reporting)
         if at and gfk2 > at:
@@ -964,7 +967,7 @@ def evaluate_case(case, reference_date, min_medical_days):
                              f"({(gfk2 - at).days} Tage, Einreichung {dig(first_reporting, 'metaData', 'tanC')})"))
         if gfk2 < gfk1_of_gfk2:
             impossible = True
-            problems.append((P_GFK2_BEFORE_GFK1, f"GFK2 {gfk2} vor GFK1 {gfk1_of_gfk2} (derselben Einreichung)"))
+            problems.append((P_GFK2_BEFORE_GFK1, f"GFK2 {gfk2} vor GFK1 {gfk1_of_gfk2} ({pair})"))
     medical_days = documentary_days = None
     if gfk2 and not impossible:
         medical_days = (gfk2 - gfk1_of_gfk2).days
@@ -1085,7 +1088,9 @@ def evaluate_case(case, reference_date, min_medical_days):
     early_milestones = [f"{name} {milestone_dates[name]}" for name, after in MILESTONES
                         if after and timeline[name] is not None and timeline[name] < 0]
     if early_milestones:
-        problems.append((P_MILESTONE_BEFORE_GFK1, ", ".join(early_milestones) + f" vor GFK1 {gfk1}"))
+        # each milestone with the GFK1 it is measured against (GFK2: the GFK1 of its submission)
+        problems.append((P_MILESTONE_BEFORE_GFK1, ", ".join(
+            f"{m} vor GFK1 {gfk1_of_gfk2 if m.startswith('GFK2 (MTB)') else gfk1}" for m in early_milestones)))
 
     # QS 6: no date before the birth month
     dates = [("metaData.molecularBoardDecisionDate", gfk1), ("mainDiagnosis.date", diagnosis_date), ("plan.carePlanOd.molecularBoardDecisionDate", gfk2)]
@@ -1898,7 +1903,8 @@ def run_passes(read_rows, read_failures, start, end, reference_date, min_medical
         "Stichtag. Nicht aus dem Datenkranz: Kostenübernahme, Gründe für eine nicht begonnene Therapie, Therapiestatus, "
         "Studieneinschluss, Beurteilungsmethode und radiologische Validierung des Ansprechens, frühere Staging-Termine "
         "(nur das letzte Ansprechen je Therapie), der Status lost to follow-up selbst (das DIP-Mapping lässt das Follow-up dann weg).",
-        f"{TIMELINE}: je Meilenstein Datum minus GFK1 in Tagen, Fälle mit Datum sowie 1. Quartil, Median und 3. Quartil. "
+        f"{TIMELINE}: je Meilenstein Datum minus GFK1 in Tagen (GFK2: minus GFK1 derselben Einreichung, sonst GFK1 der "
+        "letzten Einreichung), Fälle mit Datum sowie 1. Quartil, Median und 3. Quartil. "
         "MV-Einwilligung: frühestes mvConsent.scope[mvSequencing].date; Erstdiagnose: "
         "mainDiagnosis.date; GFK2 (MTB) wie oben; Erstmeldung beim KDK: Datum der Erstmeldung; Beginn empfohlene "
         "Therapie: frühester therapyStartDate einer begonnenen Empfehlung; Erstes Follow-up: frühestes "

@@ -111,7 +111,9 @@ date (it gives the months of the first and last initial submission, or the `--fr
   GFK1 of the same submission (medical duration, "GFK2 vor GFK1", the GFK2 milestone of the timeline): a later
   submission may move GFK1 together with its plan, and the GFK2 of the first submission against the GFK1 of
   the latest gave a "GFK2 vor GFK1" that neither state contains. All other dates refer to the GFK1 of the
-  latest submission.
+  latest submission, so on the timeline the GFK2 offset and the other offsets of one case may refer to
+  different GFK1 dates when a later submission moved GFK1. Without a readable GFK1 in the submission of the
+  GFK2 (the DIP requires one), the GFK1 of the latest submission stands in, and the warning names it.
 - **Implemented recommendation**: a `followUpOds[].therapies[].reference` equal to the `identifier` of a
   `recommendedSystemicTherapies[]` or `recommendedStudies[]` entry of the case (Technische Spezifikation:
   "Identifier der recommendedSystemicTherapies oder recommendedStudies").

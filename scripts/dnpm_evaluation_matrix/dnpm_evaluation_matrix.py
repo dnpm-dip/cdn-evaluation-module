@@ -461,8 +461,8 @@ class InputFile:
     def __init__(self, path, progress=False):
         self.path, self.progress = path, progress
         self.failures = None
-        # list input: whether an entry has reasonResearchConsentMissing, known once a pass is complete; until
-        # then an entry without it gets NOT_EXPORTED, after that None if another entry has it
+        # whether the input has reasonResearchConsentMissing, known once a pass is complete (list: an entry has it;
+        # export: the columns of datenkranz, also after its rows); until then a row without it gets NOT_EXPORTED
         self.exported = None
 
     def rows(self, label=None):
@@ -494,7 +494,7 @@ class InputFile:
             # the resolved LE belongs to the key, also without site: the same ids at two LEs are two episodes
             return json.dumps([le_of(r.get("site"), r.get("content")), r.get("patient"), r.get("episodeOfCare")])
 
-        failures, tables = [], None
+        failures, tables, declared = [], None, None
         for name in stream.object():
             if name != "tables":
                 stream.value()
@@ -510,14 +510,17 @@ class InputFile:
                         tables.add(table)
                     elif field == "columns":
                         exported = REASON in (stream.value() or [])
+                        if table == "datenkranz":
+                            declared = exported
                     elif field == "rows":
                         if table is None:
                             raise ValueError(f"{self.path}: rows of a table before its name")
                         for _ in stream.array():
                             r = stream.value()
                             if table == "datenkranz" and r.get("useCase") in (None, "MTB"):
-                                # without columns before the rows (a reserialized export): whether the row has it
-                                has_reason = exported if exported is not None else REASON in r
+                                # without columns before the rows (a reserialized export): as declared after them
+                                # in an earlier pass, else whether the row has it
+                                has_reason = next(x for x in (exported, self.exported, REASON in r) if x is not None)
                                 yield SubmissionRow(key(r), r.get("submittedAt") or "", r.get("content"), r.get("site"),
                                                     r.get(REASON) if has_reason else NOT_EXPORTED)
                             elif table == "failures" and r.get("useCase") in (None, "MTB"):
@@ -529,7 +532,7 @@ class InputFile:
             raise ValueError(f"{self.path}: neither a result of export-datenkranz nor a list of submissions")
         if "datenkranz" not in tables:
             raise ValueError(f"{self.path}: no table 'datenkranz', not a result of export-datenkranz")
-        self.failures = failures
+        self.exported, self.failures = declared, failures
 
     def _list_rows(self, stream):
         def key(e):
@@ -550,7 +553,7 @@ class InputFile:
 
 def submissions_from(data, path="input"):
     """
-    load_submissions of the parsed input file (monthly_matrices parses it once for RD and oncology): the same rows
+    load_submissions of a parsed input file (tests; monthly_matrices reads the export as a stream): the same rows
     and failures as InputFile reads them
     """
     def export_key(r):
@@ -1785,6 +1788,7 @@ def run_passes(read_rows, read_failures, start, end, reference_date, min_medical
     # pass 2: the cases, each evaluated and dropped once complete
     pending, finished = {}, []
     for row in read_rows(2):
+        reasons_exported = reasons_exported or row.reason is not NOT_EXPORTED     # columns after the rows: known now
         if not kept(row) or row_kind(row)[0] != CASE_ROW:
             continue
         if row.case not in expected:

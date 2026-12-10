@@ -117,7 +117,7 @@ class WriteTests(unittest.TestCase):
                 self.run_mm(path, "--output-dir", out, "--replace", "--delimiter", "xx")
             self.assertEqual(snapshot(out), before)
             # oncology fails after RD is evaluated: neither is published, the earlier files stay
-            with mock.patch.object(mm.dnpm, "run", side_effect=ValueError("broken")), self.assertRaises(ValueError):
+            with mock.patch.object(mm.dnpm, "run_file", side_effect=ValueError("broken")), self.assertRaises(ValueError):
                 self.run_mm(path, "--output-dir", out, "--replace")
             self.assertEqual(snapshot(out), before)
 

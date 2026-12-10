@@ -24,7 +24,8 @@ filling a styled template from the results (needs openpyxl, outside of PRO).
 Every result carries the data-quality queries of data_quality_mvh.py for its use case and period under
 "data_quality" (the scripts add it; not suppressed, it has no rows by diagnosis code).
 
-The export is parsed once for RD and oncology and written as the respective script writes it (<period> = YYYY-Qn or YYYY-MM, the
+The export is read as a stream (RD keeps only its own rows, oncology is read in two passes per result, so the
+export may be larger than the memory) and written as the respective script writes it (<period> = YYYY-Qn or YYYY-MM, the
 total matrix as <period> = gesamt):
   <output-dir>/rd/rd_<period>.json, .csv, with --xlsx .xlsx
   <output-dir>/dnpm/dnpm_<period>.json, .csv, _zeitreihe.csv, with --xlsx .xlsx
@@ -117,14 +118,19 @@ def rd_initial_dates(rows):
     return [rd.submission_date(case.initial) for case in cases]
 
 
-def dnpm_initial_dates(rows, cutoff=None):
-    """The dates of the initial submissions of the oncology cases (as dnpm_evaluation_matrix selects them, without
-    the submissions after the cutoff)"""
-    if cutoff:
-        rows = [r for r in rows if not (dnpm.submission_date(r) and dnpm.submission_date(r) > cutoff)]
-    cases, *_ = dnpm.build_cases(rows)
-    dates = (dnpm.submission_date(dnpm.initial_submission(c)) for c in cases)
-    return [d for d in dates if d]
+def dnpm_initial_dates(source, cutoff=None):
+    """The dates of the initial submissions of the oncology cases, as dnpm_evaluation_matrix selects them (the earliest
+    dated initial of a case, initial_submission; without the submissions after the cutoff), in one pass over the
+    InputFile: per case only its date is kept"""
+    dates = {}
+    for row in source.rows("Zeiträume (Erstmeldungen)"):
+        d = dnpm.submission_date(row)
+        if cutoff and d and d > cutoff:
+            continue
+        kind, _ = dnpm.row_kind(row)
+        if kind == dnpm.CASE_ROW and dnpm.submission_type(row.content) == "initial":
+            dates[row.case] = min(dates.get(row.case) or date.max, d or date.max)
+    return [d for d in dates.values() if d != date.max]
 
 
 def generated(name, kind):
@@ -160,10 +166,38 @@ TOTAL_LABEL = "gesamt"
 
 
 def read_input(path):
-    """The input file, parsed once for RD and oncology: (RD rows and failures, oncology rows and failures)"""
-    with open(path, encoding="utf-8") as f:
-        data = json.load(f)
-    return rd.submissions_from(data, path), dnpm.submissions_from(data, path)
+    """The input file for RD and oncology: (RD rows and failures, oncology InputFile). Never parsed as a whole: an
+    export of all use cases may be larger than the memory (the oncology rows hold every variant). RD keeps only its
+    own rows in memory (rd_input); oncology is read as a stream in passes by every run (dnpm.run_file), as
+    dnpm_evaluation_matrix.py reads it"""
+    return rd_input(path), dnpm.InputFile(path, progress=True)
+
+
+def rd_input(path):
+    """The RD rows and failures as rd.submissions_from gives them, read as a stream: of an export only the rows of the
+    RD use case (useCase RD or none) are kept, so that the oncology rows are never all in memory; a list of
+    submissions (a KDK's own export, without use case) is kept whole, as rd_evaluation_matrix.py reads it"""
+    def rows(stream):
+        return [r for r in (stream.value() for _ in stream.array())
+                if not isinstance(r, dict) or r.get("useCase") in (None, "RD")]
+
+    def table(stream):
+        if stream.peek() != "{":
+            return stream.value()      # not a table: rd.submissions_from refuses it as before
+        return {field: rows(stream) if field == "rows" and stream.peek() == "[" else stream.value()
+                for field in stream.object()}
+
+    with open(path, "rb") as f:
+        stream = dnpm.JsonStream(f)
+        if stream.peek() == "{":
+            data = {}
+            for name in stream.object():
+                data[name] = [table(stream) for _ in stream.array()] \
+                    if name == "tables" and stream.peek() == "[" else stream.value()
+        else:
+            data = stream.value()
+        stream.end()
+    return rd.submissions_from(data, path)
 
 
 def rd_results(source, args):
@@ -223,10 +257,9 @@ def case_files_notice(written):
 
 def dnpm_results(source, args):
     """The oncology total matrix (time series by the periods) and the period matrices: [(name, result, cases with
-    issues or None)] (empty without cases); source: the oncology rows and failures"""
-    rows, failures = source
+    issues or None)] (empty without cases); source: the oncology InputFile, read as a stream in two passes per result"""
     reference_date = args.reference_date or args.cutoff or date.today()
-    periods_ = periods_of(dnpm_initial_dates(rows, args.cutoff), args)
+    periods_ = periods_of(dnpm_initial_dates(source, args.cutoff), args)
     if not periods_:
         return []
     resolution = dnpm.MONTH if args.period == MONTH else dnpm.QUARTER
@@ -234,8 +267,10 @@ def dnpm_results(source, args):
     results = []
     for name, (start, end) in [(TOTAL_LABEL, (ranges[0][0], ranges[-1][1]))] + [(label(s, args.period), (s, e)) for s, e in ranges]:
         issues = [] if args.export_case_ids_with_issues else None
-        results.append((name, dnpm.run(rows, failures, start, end, reference_date, args.min_medical_days, resolution,
-                                       args.cutoff, issues), issues))
+        # ponytail: two passes over the file per result (total and every period); one pass for all periods would
+        # need run_passes to evaluate several ranges at once, worth it only if the run time matters
+        results.append((name, dnpm.run_file(source, start, end, reference_date, args.min_medical_days, resolution,
+                                            args.cutoff, issues), issues))
     return results
 
 
@@ -298,7 +333,7 @@ def main(argv=None):
     kinds = [k for k in (RD, DNPM) if args.matrix in (k, "both")]
     for kind in kinds:
         earlier_files(os.path.join(args.output_dir, kind), kind, args.replace)     # refused before the long evaluation
-    rd_source, dnpm_source = read_input(args.input)        # parsed once for both
+    rd_source, dnpm_source = read_input(args.input)        # streamed, never parsed as a whole
     # every result is computed before anything is written: an error leaves the earlier files as they were
     results = {}
     if RD in kinds:

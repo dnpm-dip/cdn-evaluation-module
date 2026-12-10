@@ -426,5 +426,68 @@ class RunJointTests(unittest.TestCase):
             rd.run_joint([], [], rdt.HEADS, [ranges[1], ranges[0]], date(2026, 12, 31))
 
 
+class StreamingInputTests(unittest.TestCase):
+    """The export read as a stream (RD only its own rows, oncology in passes per result): the same matrices as the
+    export parsed at once, and never parsed as a whole (an export of all use cases may be larger than the memory)"""
+
+    @staticmethod
+    def export(path, columns_first=True):
+        onco = dnt.random_submissions(11, n=120)
+        rare = rdt.synthetic(5)
+        columns = ["site", "useCase", "patient", "episodeOfCare", "tan", "submittedAt", "content", "reasonResearchConsentMissing"]
+        data = [{"site": r.site, "useCase": use, "patient": r.case, "episodeOfCare": "e", "tan": f"t{i}",
+                 "submittedAt": r.submitted_at, "content": r.content, "reasonResearchConsentMissing": None}
+                for i, (use, r) in enumerate([("MTB", r) for r in onco] + [("RD", r) for r in rare])]
+        random.Random(3).shuffle(data)
+        failures = [{"site": "LE-A", "useCase": use, "patient": f"f{use}", "episodeOfCare": "e", "tan": f"tf{use}",
+                     "submittedAt": "2025-05-01T10:00:00", "error": "kaputt"} for use in ("MTB", "RD", "GRZ")]
+        table = {"name": "datenkranz", "columns": columns, "rows": data}
+        if not columns_first:       # a reserialized export: columns after the rows, rows without the empty reason
+            for r in data:
+                del r["reasonResearchConsentMissing"]
+            table = {"name": "datenkranz", "rows": data, "columns": columns}
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"statistic": "export-datenkranz", "tables": [table, {"name": "failures", "rows": failures}],
+                       "notes": ["ü", 1.5e3]}, f)
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+
+    @staticmethod
+    def parsed_dates(rows, cutoff=None):
+        """the oncology periods as before the streaming input: build_cases over all rows in memory"""
+        if cutoff:
+            rows = [r for r in rows if not (mm.dnpm.submission_date(r) and mm.dnpm.submission_date(r) > cutoff)]
+        cases, *_ = mm.dnpm.build_cases(rows)
+        return sorted(d for d in (mm.dnpm.submission_date(mm.dnpm.initial_submission(c)) for c in cases) if d)
+
+    def test_the_same_as_parsed_at_once(self):
+        for columns_first in (True, False):
+            with tempfile.TemporaryDirectory() as tmp, redirect_stderr(StringIO()):
+                path = os.path.join(tmp, "export.json")
+                data = self.export(path, columns_first)
+                self.assertEqual(mm.rd_input(path), rd.submissions_from(data, path))
+                rows, failures = mm.dnpm.submissions_from(data, path)
+                for cutoff in (None, date(2025, 8, 15)):
+                    self.assertEqual(sorted(mm.dnpm_initial_dates(mm.dnpm.InputFile(path), cutoff)), self.parsed_dates(rows, cutoff))
+                    args = SimpleNamespace(period=mm.QUARTER, start=None, end=None, cutoff=cutoff, reference_date=cutoff or date(2025, 12, 31),
+                                           min_medical_days=14, export_case_ids_with_issues=False)
+                    streamed = mm.dnpm_results(mm.dnpm.InputFile(path), args)
+                    self.assertGreater(len(streamed), 2)
+                    for name, result, _ in streamed:
+                        start, end = (None, None) if name == mm.TOTAL_LABEL else (mm.month(name), mm.next_period(mm.month(name), mm.QUARTER))
+                        if name == mm.TOTAL_LABEL:
+                            start, end = mm.month(streamed[1][0]), mm.next_period(mm.month(streamed[-1][0]), mm.QUARTER)
+                        parsed = mm.dnpm.run(rows, failures, start, end, args.reference_date, 14, mm.dnpm.QUARTER, cutoff)
+                        self.assertEqual(json.dumps(result, sort_keys=True, default=str), json.dumps(parsed, sort_keys=True, default=str), name)
+
+    def test_the_export_is_never_parsed_as_a_whole(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path, out = os.path.join(tmp, "export.json"), os.path.join(tmp, "out")
+            self.export(path)
+            with mock.patch("json.load", side_effect=AssertionError("export parsed as a whole")), redirect_stderr(StringIO()):
+                mm.main([path, "--reference-date", "2025-12-31", "--output-dir", out])
+            self.assertTrue(os.listdir(os.path.join(out, "rd")) and os.listdir(os.path.join(out, "dnpm")))
+
+
 if __name__ == "__main__":
     unittest.main()

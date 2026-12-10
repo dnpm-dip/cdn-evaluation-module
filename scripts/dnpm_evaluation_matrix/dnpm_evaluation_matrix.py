@@ -550,7 +550,7 @@ class InputFile:
 
 def submissions_from(data, path="input"):
     """
-    load_submissions of the parsed input file (monthly_matrices parses it once for RD and oncology): the same rows
+    load_submissions of a parsed input file (tests; monthly_matrices reads the export as a stream): the same rows
     and failures as InputFile reads them
     """
     def export_key(r):

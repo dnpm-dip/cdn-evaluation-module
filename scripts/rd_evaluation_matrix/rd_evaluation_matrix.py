@@ -358,7 +358,7 @@ def load_submissions(path):
 
 
 def submissions_from(data, path="input"):
-    """load_submissions of the parsed input file (monthly_matrices parses it once for RD and oncology)"""
+    """load_submissions of the parsed input file (monthly_matrices.rd_input: of the RD rows of a streamed export)"""
     if isinstance(data, dict) and "tables" in data:
         tables = tables_of(data, path)
         if "datenkranz" not in tables:

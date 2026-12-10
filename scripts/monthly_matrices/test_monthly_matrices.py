@@ -442,7 +442,9 @@ class StreamingInputTests(unittest.TestCase):
         failures = [{"site": "LE-A", "useCase": use, "patient": f"f{use}", "episodeOfCare": "e", "tan": f"tf{use}",
                      "submittedAt": "2025-05-01T10:00:00", "error": "kaputt"} for use in ("MTB", "RD", "GRZ")]
         table = {"name": "datenkranz", "columns": columns, "rows": data}
-        if not columns_first:       # a reserialized export: columns after the rows
+        if not columns_first:       # a reserialized export: columns after the rows, rows without the empty reason
+            for r in data:
+                del r["reasonResearchConsentMissing"]
             table = {"name": "datenkranz", "rows": data, "columns": columns}
         with open(path, "w", encoding="utf-8") as f:
             json.dump({"statistic": "export-datenkranz", "tables": [table, {"name": "failures", "rows": failures}],

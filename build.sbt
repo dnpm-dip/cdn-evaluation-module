@@ -4,7 +4,7 @@ import scala.util.Properties.envOrElse
 name := "dnpm-ccdn-evaluation"  // Statistical evaluations on the backups of the Central Clinical Data Node
 ThisBuild / organization := "de.dnpm"
 ThisBuild / scalaVersion := "2.13.18"
-ThisBuild / version      := envOrElse("VERSION","0.1.9")
+ThisBuild / version      := envOrElse("VERSION","0.1.11")
 
 val ownerRepo  = envOrElse("REPOSITORY","dnpm-dip/cdn-evaluation-module").split("/")
 ThisBuild / githubOwner      := ownerRepo(0)
@@ -89,8 +89,8 @@ lazy val dependencies =
     val alpha_id_se    = "de.dnpm.dip"       %% "alpha-id-se"             % "1.2.2" % Test
     val orphanet       = "de.dnpm.dip"       %% "orphanet-ordo"           % "1.2.2" % Test
     val logback        = "ch.qos.logback"    %  "logback-classic"         % "1.5.18"
-    val service_base   = "de.dnpm.dip"       %% "service-base"            % "1.5.4"
-    val mtb_dto_model  = "de.dnpm.dip"       %% "mtb-dto-model"           % "1.2.4"
+    val service_base   = "de.dnpm.dip"       %% "service-base"            % "1.5.7"
+    val mtb_dto_model  = "de.dnpm.dip"       %% "mtb-dto-model"           % "1.2.5"
     val rd_dto_model   = "de.dnpm.dip"       %% "rd-dto-model"            % "1.2.2"
     // Mappings to the BfArM "Datenkranz" schemata, see https://github.com/dnpm-dip/bfarm-schema-dto-model.
     // The base module is pinned to the version released along with oncology and rare-disease: their

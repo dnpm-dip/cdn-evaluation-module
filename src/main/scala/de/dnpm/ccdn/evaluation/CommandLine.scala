@@ -4,6 +4,7 @@ import java.time.{LocalDate, LocalDateTime}
 import scala.annotation.tailrec
 import scala.util.Try
 import de.dnpm.ccdn.evaluation.collect.BackupFilter
+import de.dnpm.ccdn.evaluation.quarterreport.Quarter
 import de.dnpm.dip.service.mvh.UseCase
 
 
@@ -26,11 +27,28 @@ object CommandLine
     outputDir: Option[String] = None
   ) extends Command
 
+  /**
+   * Writes the appendices of the quarter report, see [[de.dnpm.ccdn.evaluation.quarterreport.QuarterReport]]
+   *
+   * @param quarter None for the last completed quarter
+   * @param filter  sites and use cases only
+   */
+  final case class QuarterReportRun(
+    quarter: Option[Quarter] = None,
+    filter: BackupFilter = BackupFilter(),
+    mongoUri: Option[String] = None,
+    outputDir: Option[String] = None
+  ) extends Command
+
 
   val usage: String =
     s"""Usage:
        |  run <statistic> [options]   Runs a statistic on the backups
        |  list                        Lists the available statistics and their parameters
+       |  quarter-report [YYYY-Qn] [options]
+       |                              Writes the appendices 1 and 2 of the data node's quarter report to the
+       |                              BfArM, and the deletions, for the quarter (default: the last completed);
+       |                              options --site, --usecase, --mongodb-uri and --output (required)
        |  help                        Shows this help
        |  extract-scripts [DIR]       (Docker image only) Copies the Python evaluation scripts into DIR,
        |                              a mounted host directory, default /scripts
@@ -83,8 +101,25 @@ object CommandLine
       case Seq("run", statistic, options @ _*) if !statistic.startsWith("-") =>
         parseRunOptions(splitAssignments(options), Run(statistic), Set.empty)
       case Seq("run", _*)                            => Left("Missing name of the statistic to run")
+      case Seq("quarter-report", options @ _*)       => parseQuarterReport(options)
       case Seq(other, _*)                            => Left(s"Unknown command '$other'")
     }
+
+  /**
+   * The quarter as first argument, if given, then the options of "run" that apply: the sites and use
+   * cases, the database and the output directory. The time frame is the quarter, and no key is needed.
+   */
+  private def parseQuarterReport(args: Seq[String]): Either[String, QuarterReportRun] = {
+    val (quarterArg, options) =
+      args.headOption.filterNot(_.startsWith("-")).fold[(Option[String], Seq[String])](None -> args)(q => Some(q) -> args.tail)
+    for {
+      quarter <- quarterArg.fold[Either[String, Option[Quarter]]](Right(None))(Quarter.parse(_).map(Some(_)))
+      run     <- parseRunOptions(splitAssignments(options), Run("quarter-report"), Set.empty)
+      _       <- Either.cond(run.filter.from.isEmpty && run.filter.until.isEmpty, (), "quarter-report takes the quarter instead of --from/--until")
+      _       <- Either.cond(run.params.isEmpty, (), "quarter-report has no parameters")
+      _       <- Either.cond(run.keyPath.isEmpty && run.passphraseFile.isEmpty, (), "quarter-report reads no encrypted data, so takes no key")
+    } yield QuarterReportRun(quarter, run.filter, run.mongoUri, run.outputDir)
+  }
 
   /** Allows "--option=value" besides "--option value" */
   private def splitAssignments(options: Seq[String]): List[String] =

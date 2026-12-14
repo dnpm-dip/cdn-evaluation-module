@@ -2,11 +2,12 @@ package de.dnpm.ccdn.evaluation
 
 import java.nio.charset.StandardCharsets.UTF_8
 import java.nio.file.{Files, Path, Paths}
-import java.time.LocalDateTime
+import java.time.{LocalDate, LocalDateTime}
 import scala.util.{Try, Using}
 import scala.util.Properties.envOrNone
 import de.dnpm.ccdn.evaluation.collect.{CollectionSummary, DataCollector, MongoBackupSource, RsaHybridDecryptor, WrongKeyException}
 import de.dnpm.ccdn.evaluation.output.{Evaluation, ResultWriter}
+import de.dnpm.ccdn.evaluation.quarterreport.{MongoQuarterReportSource, Quarter, QuarterReport, QuarterReportWriter}
 import de.dnpm.ccdn.evaluation.statistics.{Statistic, Statistics}
 import de.dnpm.dip.util.Logging
 
@@ -52,6 +53,13 @@ object EvaluationApp extends Logging
               Failure
             case e =>
               log.error(s"Evaluation failed: ${e.getMessage}", e)
+              Failure
+          }
+          .get
+        case Right(run: CommandLine.QuarterReportRun) =>
+          Try(quarterReport(run)).recover {
+            case e =>
+              log.error(s"Quarter report failed: ${e.getMessage}", e)
               Failure
           }
           .get
@@ -130,6 +138,31 @@ object EvaluationApp extends Logging
               }
               else Success
             }
+        }
+    }
+  }
+
+  private def quarterReport(run: CommandLine.QuarterReportRun): Int = {
+    val quarter = run.quarter.getOrElse(Quarter.lastCompleted(LocalDate.now))
+    val setup =
+      for {
+        mongoUri  <- required(run.mongoUri, "--mongodb-uri", MongoUriEnv)
+        outputDir <- required(run.outputDir, "--output", OutputDirEnv)
+        ids       <- QuarterReport.Ids.fromConfig
+        source    <- MongoQuarterReportSource.connect(mongoUri)
+      } yield (Paths.get(outputDir), ids, source)
+
+    setup match {
+      case Left(error) =>
+        log.error(error)
+        Failure
+      case Right((outputDir, ids, source)) =>
+        Using.resource(source) { source =>
+          log.info(s"Compiling the quarter report $quarter (module version $version) for ${run.filter}")
+          val result = QuarterReport.compile(source, quarter, run.filter, ids)
+          QuarterReportWriter.write(result, outputDir).foreach(file => log.info(s"Written $file"))
+          result.notes.foreach(note => log.info(s"Note: $note"))
+          if (result.problems > 0) IncompleteResult else Success
         }
     }
   }

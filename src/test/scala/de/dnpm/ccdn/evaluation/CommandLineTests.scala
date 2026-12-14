@@ -5,6 +5,7 @@ import java.time.LocalDateTime
 import de.dnpm.ccdn.evaluation.CommandLine._
 import de.dnpm.ccdn.evaluation.collect.BackupFilter
 import de.dnpm.ccdn.evaluation.output.{Evaluation, ResultWriter}
+import de.dnpm.ccdn.evaluation.quarterreport.Quarter
 import de.dnpm.ccdn.evaluation.collect.{CollectionSummary, DocumentType}
 import de.dnpm.ccdn.evaluation.statistics.{Statistic, SubmissionCounts}
 import de.dnpm.dip.service.mvh.UseCase
@@ -24,6 +25,17 @@ class CommandLineTests extends AnyFlatSpec with Matchers with EitherValues
     parse(Seq("run", "x")).value shouldBe Run("x")
     parse(Seq("run")).left.value should include ("Missing name")
     parse(Seq("foo")).left.value should include ("Unknown command")
+  }
+
+  it should "parse the quarter report with its quarter, sites, use cases and output" in {
+    parse(Seq("quarter-report")).value shouldBe QuarterReportRun()
+    parse(Seq("quarter-report", "2026-Q3", "--site=UKT", "--usecase", "RD", "--mongodb-uri", "mongodb://m/ccdn", "--output", "/out")).value shouldBe
+      QuarterReportRun(Some(Quarter(2026, 3)), BackupFilter(sites = Set("UKT"), useCases = Set(UseCase.RD)), Some("mongodb://m/ccdn"), Some("/out"))
+    parse(Seq("quarter-report", "--usecase", "MTB")).value.asInstanceOf[QuarterReportRun].quarter shouldBe None
+    parse(Seq("quarter-report", "2026-3")).left.value should include ("Invalid quarter")
+    parse(Seq("quarter-report", "--from", "2026-01-01")).left.value should include ("instead of --from/--until")
+    parse(Seq("quarter-report", "--key", "/k.pem")).left.value should include ("takes no key")
+    parse(Seq("quarter-report", "--param", "a=b")).left.value should include ("no parameters")
   }
 
   it should "parse filters, parameters and options" in {

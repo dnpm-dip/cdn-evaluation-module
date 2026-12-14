@@ -38,6 +38,7 @@ written row by row, so the notes and the numbers of the collection follow them.
 ```
 run <statistic> [options]   Runs a statistic on the backups
 list                        Lists the available statistics and their parameters
+quarter-report [YYYY-Qn]    Writes the appendices of the quarter report to the BfArM (see below)
 help                        Shows all options
 extract-scripts [DIR]       Copies the Python scripts (see below) onto the host (Docker image only)
 ```
@@ -353,6 +354,48 @@ the results by `fill_template.py` (`uv run scripts/monthly_matrices/fill_monthly
 the rows on the first run (`<dir>/Auswertmatrix_MTB_Template.xlsx`, or `--dnpm-template`).
 `--until` is exclusive (the periods starting before it); `--matrix rd|dnpm` restricts to one of them,
 `--matrix dnpm --period month` writes the oncology matrices per month and their total. Tests: `python3 -m unittest discover -s scripts/monthly_matrices`.
+
+### Quarter report (Quartalsbericht)
+
+`quarter-report` writes the appendices 1 ("Gesamtübersicht", one row per site) and 2 ("Datensätze", one row per
+submission) of the data node's quarter report, as specified in `docs/Handreichung zu Quartalsbericht Datenknoten.pdf`,
+one file each per use case (clinical data node ID), and lists the deletions of the quarter. It replaces
+`docs/create-quarter-report.sh`, which fetched the MVH reports and submission reports from the DIP nodes: the files
+have the same names, columns and format (tab-separated, several values within one separated by `;`), into
+`<output>/Q<n>_<year>/`:
+```
+docker compose run --rm evaluation quarter-report 2026-Q4            # default: the last completed quarter
+quarter-report 2026-Q4 --site UKT --usecase RD --mongodb-uri mongodb://mongodb:27017/ccdn --output /out
+```
+- `1-Gesamtübersicht_<KDK>_<n>_<year>.csv`, `2-Datensätze_<KDK>_<n>_<year>.csv`: the appendices for the BfArM.
+- `Löschungen_<KDK>_<n>_<year>.csv`: the deletions of the quarter (site, TAN, time, `event` of the DIP node and/or
+  `manual` via `backup-delete.sh`), for the data node only: no part of the delivery.
+- `Hinweise_Q<n>_<year>.txt`: notes for the text of the report and on the data (also in the log).
+
+Data: the reports (Prüfberichte) in the collection `quarter-reports`, which the central-data-node keeps of every
+submission once it is confirmed to its DIP node, with or without Model Project consent (the `backup` collection
+only has those with), by the creation time of the report; and the deletion documents of `backup`, by the time of
+deletion. All of it is read from unencrypted fields, so no key is needed. Reports confirmed before the
+central-data-node version that introduced `quarter-reports` aren't in it.
+
+Compared to the shell script:
+- `number_of_deletions` is given: the TANs deleted in the quarter, each once, whenever they were submitted. A deleted
+  submission is removed from `quarter-reports` too, so it is in neither the counts nor appendix 2, even if submitted
+  in the quarter; the deletions file lists them instead.
+- `number_of_mv_consent_revocations_index` and `number_of_research_consent_revocations_index` are given: the
+  submissions whose report marks the consent as revoked compared with the patient's previous submission, as the DIP
+  node determines it. The `_not_index` columns stay `NA` (the clinical data concern the index patient only), as does
+  `number_of_failed_qcs`: submissions failing validation are rejected by the DIP node and never reach the data node,
+  so `data_quality_check_passed` is always `yes`.
+- `researchConsent.noScopeJustification` is written as the schema's value (e.g. `patient refuses to sign consent`),
+  not as the DIP code, and missing values as `NA`, as the Handreichung spells it (the script wrote `N/A`).
+- `has_mv_consent`/`has_research_consent` are `NA` for reports without consent status (older DIP node versions).
+- A site that took part in a use case before gets a row of zeros in appendix 1 for a quarter without submissions.
+
+The IDs (`clinicalDataNodeId`, `submitterId`) come from the config of the BfArM mappings, as for
+`export-datenkranz`; a site missing there gets `NA` and a note. Backed up reports of the quarter that aren't yet in
+`quarter-reports` (still being processed) are counted in a note: rerun the report once they are through. Exit code
+`2` if documents couldn't be read and were left out.
 
 ### Running the scripts on the host
 

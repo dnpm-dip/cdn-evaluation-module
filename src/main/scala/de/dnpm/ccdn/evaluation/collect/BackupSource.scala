@@ -40,7 +40,7 @@ object MongoBackupSource
   /** Database of the central-data-node, unless the URI names another one */
   private val DefaultDatabase = "ccdn"
 
-  private val BackupCollection           = "backup"
+  private[evaluation] val BackupCollection = "backup"
   private val LargeBackupPartsCollection = "largeBackupParts"
 
   /**
@@ -54,13 +54,20 @@ object MongoBackupSource
    * server selection timeout (30 s by default) if it isn't
    */
   def connect(uri: String): Either[String, MongoBackupSource] =
+    open(uri).map { case (client, dbName) => new MongoBackupSource(client, dbName) }
+
+  /**
+   * The client and the name of the central-data-node's database, once reachable; shared with the
+   * other readers of that database, see [[de.dnpm.ccdn.evaluation.quarterreport.MongoQuarterReportSource]]
+   */
+  private[evaluation] def open(uri: String): Either[String, (MongoClient, String)] =
     Try(new ConnectionString(uri)).toEither.left.map(e => s"Invalid MongoDB URI: ${e.getMessage}")
       .flatMap { connectionString =>
         val client = MongoClients.create(connectionString)
         val dbName = Option(connectionString.getDatabase).getOrElse(DefaultDatabase)
         Try {
           val _ = client.getDatabase(dbName).runCommand(new Document("ping", 1))
-          new MongoBackupSource(client, dbName)
+          client -> dbName
         }
         .toEither
         .left.map { e =>

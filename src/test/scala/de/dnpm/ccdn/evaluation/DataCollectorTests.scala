@@ -144,8 +144,22 @@ class DataCollectorTests extends AnyFlatSpec with Matchers
       reportDocument(report("tan-4", createdAt = at(6), episodeOfCare = Some("e3"))),
       deletionDocument("tan-0", "patient-2", at(4))
     )
-    val cases = collect(docs: _*)(filter = BackupFilter(from = Some(at(3)), until = Some(at(6)))).cases.toList
+    val cases = collect(docs: _*)(types = Set(DocumentType.Report), filter = BackupFilter(from = Some(at(3)), until = Some(at(6)))).cases.toList
     cases.map(c => c.episodeOfCare -> c.submissions.map(_.tan)) shouldBe List(Some("e1") -> Seq("tan-1", "tan-2"))
+  }
+
+  it should "select the cases of deletions only by the time of deletion" in {
+    val docs = Seq(
+      reportDocument(report("tan-1", createdAt = at(1), episodeOfCare = Some("e1"))),
+      deletionDocument("tan-0", "patient-1", at(4)),
+      deletionDocument("tan-7", "patient-2", at(4)),
+      deletionDocument("tan-8", "patient-3", at(1)),
+      manualDeletionDocument("tan-9", at(5), "withdrawn"),
+      manualDeletionDocument("tan-6", at(7), "withdrawn")
+    )
+    val cases = collect(docs: _*)(filter = BackupFilter(from = Some(at(3)), until = Some(at(6)))).cases.toList
+    // patient-1's case is selected by its submission (out of the time frame), not by the deletion attached to it
+    cases.map(c => c.patient -> c.deletions.map(_.tan)) shouldBe List(None -> Seq("tan-9"), Some("patient-2") -> Seq("tan-7"))
   }
 
   it should "leave out an unreadable report, and count it" in {

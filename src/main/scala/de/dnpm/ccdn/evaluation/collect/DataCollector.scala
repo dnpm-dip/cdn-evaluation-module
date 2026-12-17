@@ -145,8 +145,13 @@ final class Collection private[collect] (
 
     val noTimeFrame = filter.from.isEmpty && filter.until.isEmpty
 
+    // a case with submissions by them, a case of deletions only (whose submissions are gone) by its deletions
+    def inTimeFrame(c: Case): Boolean =
+      if (c.submissions.nonEmpty) c.submissions.exists(s => filter.inTimeFrame(s.submittedAt))
+      else c.deletions.exists(d => filter.inTimeFrame(d.at))
+
     (episodeCases ++ deletionCases).toSeq
-      .filter(c => noTimeFrame || c.submissions.exists(s => filter.inTimeFrame(s.submittedAt)))
+      .filter(c => noTimeFrame || inTimeFrame(c))
       .sortBy(c => (c.site, c.useCase.toString, c.patient.getOrElse(""), c.episodeOfCare.getOrElse(""), c.deletions.headOption.map(_.tan).getOrElse("")))
   }
 

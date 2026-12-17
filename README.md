@@ -53,8 +53,8 @@ Filters on the unencrypted fields (combined with AND; lists comma-separated or t
 | `--until DATE` | Cases with a submission before DATE (exclusive) |
 
 The time frame selects whole cases: those with at least one submission in it, with all their
-submissions, also those outside of it. Cases without submissions (deletions only) are left out
-when a time frame is given.
+submissions, also those outside of it. Cases without submissions (deletions only, since a deletion
+removes its submission) are selected by the time of their deletions instead.
 
 Statistic-specific parameters are set with `--param NAME=VALUE`, see `list`.
 
